@@ -127,7 +127,7 @@ async function simulateRead(
   }));
 
   const contract = new Contract(contractId);
-  const tx = new TransactionBuilder(account as Parameters<typeof TransactionBuilder>[0], {
+  const tx = new TransactionBuilder(account as ConstructorParameters<typeof TransactionBuilder>[0], {
     fee: BASE_FEE,
     networkPassphrase: networkPassphrase(),
   })

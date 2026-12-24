@@ -88,12 +88,30 @@ function executeQuery(plaintext: Buffer, query: QueryRequest): unknown {
 // POST /query/:licenseId
 // ---------------------------------------------------------------------------
 router.post('/:licenseId', async (req: Request, res: Response) => {
-  const licenseId = BigInt(req.params.licenseId);
+  const rawLicenseId = String(req.params.licenseId);
+  if (!/^\d+$/.test(rawLicenseId)) {
+    res.status(400).json({ error: 'licenseId must be a non-negative integer' });
+    return;
+  }
+  const licenseId = BigInt(rawLicenseId);
   const query = req.body as QueryRequest;
 
-  if (!query?.type) {
+  if (!query?.type || !['count', 'sample', 'filter'].includes(query.type)) {
     res.status(400).json({ error: 'query.type is required (count | sample | filter)' });
     return;
+  }
+  if (query.type === 'sample') {
+    if (!Number.isInteger(query.n) || query.n < 1 || query.n > 1000) {
+      res.status(400).json({ error: 'sample query requires integer n between 1 and 1000' });
+      return;
+    }
+  }
+  if (query.type === 'filter') {
+    const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
+    if (!query.field || typeof query.field !== 'string' || forbidden.has(query.field) || query.value === undefined) {
+      res.status(400).json({ error: 'filter query requires a valid field and value' });
+      return;
+    }
   }
 
   // ------------------------------------------------------------------
@@ -106,13 +124,8 @@ router.post('/:licenseId', async (req: Request, res: Response) => {
   }
 
   // ------------------------------------------------------------------
-  // Step 2: Consume one query credit on-chain.
-  // ------------------------------------------------------------------
-  await consumeQuery(licenseId);
-
-  // ------------------------------------------------------------------
-  // Step 3: Load the dataset and execute the query server-side.
-  //         The raw decrypted file is never sent to the buyer.
+  // Step 2: Verify local license + dataset metadata exist BEFORE burning
+  //         an on-chain query credit.
   // ------------------------------------------------------------------
   const { rows: licenseRows } = await pool.query<LicenseRow>(
     'SELECT * FROM licenses WHERE contract_license_id = $1',
@@ -135,6 +148,12 @@ router.post('/:licenseId', async (req: Request, res: Response) => {
     res.status(404).json({ error: 'Dataset not found' });
     return;
   }
+
+  // ------------------------------------------------------------------
+  // Step 3: Consume one query credit on-chain, then execute server-side.
+  //         The raw decrypted file is never sent to the buyer.
+  // ------------------------------------------------------------------
+  await consumeQuery(licenseId);
 
   const dataset = datasetRows[0];
   const contractDatasetId = BigInt(dataset.contract_dataset_id ?? '0');

@@ -39,62 +39,6 @@ function rpcUrl(): string {
   return process.env.SOROBAN_RPC_URL ?? 'https://soroban-testnet.stellar.org';
 }
 
-/**
- * After a successful on-chain purchase, extract the returned license_id from
- * the transaction result and cache the license locally.
- */
-async function syncLicenseFromChain(txHash: string, buyerAddress: string): Promise<LicenseRow | null> {
-  try {
-    const server = new SorobanRpc.Server(rpcUrl(), { allowHttp: rpcUrl().startsWith('http://') });
-    const txResult = await server.getTransaction(txHash);
-
-    if (txResult.status !== SorobanRpc.Api.GetTransactionStatus.SUCCESS) {
-      return null;
-    }
-
-    // Extract license_id from the return value.
-    const retval = txResult.resultMetaXdr;
-    // Parse the return value (u64 license_id) from the transaction meta.
-    let licenseId: bigint | null = null;
-    try {
-      // The return value is in the last OperationMeta.
-      const meta = xdr.TransactionMeta.fromXDR(retval, 'base64');
-      const ops = meta.v3?.sorobanMeta()?.returnValue();
-      if (ops) {
-        licenseId = BigInt(scValToNative(ops) as number);
-      }
-    } catch {
-      // Fall back: can't parse return value — license id unknown.
-    }
-
-    if (licenseId === null) return null;
-
-    // Fetch the live on-chain license state to populate the cache.
-    // We re-read access status to populate expires_at / queries_remaining.
-    // For now, store minimal info; the live check_access call at read time
-    // is the source of truth per README Security Considerations.
-    const { rows: dsRows } = await pool.query<DatasetRow>(
-      'SELECT * FROM datasets WHERE contract_dataset_id = $1',
-      // We don't have dataset_id here; use 0 as placeholder — updated on next mine call.
-      ['0'],
-    );
-    const datasetId = dsRows[0]?.id ?? null;
-
-    const { rows } = await pool.query<LicenseRow>(
-      `INSERT INTO licenses
-         (contract_license_id, dataset_id, buyer_address, last_synced_at)
-       VALUES ($1, $2, $3, NOW())
-       ON CONFLICT (contract_license_id) DO UPDATE
-         SET last_synced_at = NOW()
-       RETURNING *`,
-      [licenseId.toString(), datasetId ?? 0, buyerAddress],
-    );
-    return rows[0] ?? null;
-  } catch {
-    return null;
-  }
-}
-
 // ---------------------------------------------------------------------------
 // POST /licenses/build-purchase
 // Builds the unsigned Soroban transaction XDR for the buyer to sign.
@@ -108,6 +52,10 @@ router.post('/build-purchase', async (req: Request, res: Response) => {
 
   if (!dataset_contract_id || !buyer_address || !payment_token) {
     res.status(400).json({ error: 'dataset_contract_id, buyer_address, and payment_token are required' });
+    return;
+  }
+  if (!/^\d+$/.test(String(dataset_contract_id))) {
+    res.status(400).json({ error: 'dataset_contract_id must be a non-negative integer string' });
     return;
   }
 
@@ -145,9 +93,17 @@ router.post('/purchase', async (req: Request, res: Response) => {
   let licenseId: bigint | null = null;
   if (txResult.status === SorobanRpc.Api.GetTransactionStatus.SUCCESS) {
     try {
-      const retval = txResult.resultMetaXdr;
-      const meta = xdr.TransactionMeta.fromXDR(retval, 'base64');
-      const rv = meta.v3?.sorobanMeta()?.returnValue();
+      const retval = txResult.resultMetaXdr as unknown;
+      const meta =
+        typeof retval === 'string'
+          ? xdr.TransactionMeta.fromXDR(retval, 'base64')
+          : (retval as unknown);
+      const rv =
+        (txResult as unknown as { returnValue?: xdr.ScVal }).returnValue ??
+        (meta as { v3?: () => { sorobanMeta?: () => { returnValue?: () => xdr.ScVal } } })
+          ?.v3?.()
+          ?.sorobanMeta?.()
+          ?.returnValue?.();
       if (rv) licenseId = BigInt(scValToNative(rv) as number);
     } catch {
       // Couldn't parse return value — proceed without license id.

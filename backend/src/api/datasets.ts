@@ -49,7 +49,15 @@ function datasetView(row: DatasetRow, contributors: ContributorRow[]) {
 // ---------------------------------------------------------------------------
 router.get('/', async (req: Request, res: Response) => {
   const { q, category, page = '1', limit = '20' } = req.query as Record<string, string>;
-  const offset = (parseInt(page, 10) - 1) * parseInt(limit, 10);
+  const pageNum = Number(page);
+  const limitNum = Number(limit);
+
+  if (!Number.isInteger(pageNum) || pageNum < 1 || !Number.isInteger(limitNum) || limitNum < 1 || limitNum > 100) {
+    res.status(400).json({ error: 'Invalid pagination parameters: page >= 1 and 1 <= limit <= 100 required' });
+    return;
+  }
+
+  const offset = (pageNum - 1) * limitNum;
 
   const conditions: string[] = [];
   const params: unknown[] = [];
@@ -64,7 +72,7 @@ router.get('/', async (req: Request, res: Response) => {
   }
 
   const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-  params.push(parseInt(limit, 10), offset);
+  params.push(limitNum, offset);
 
   const { rows } = await pool.query<DatasetRow>(
     `SELECT * FROM datasets d ${where}
@@ -73,14 +81,19 @@ router.get('/', async (req: Request, res: Response) => {
     params,
   );
 
-  res.json({ datasets: rows, page: parseInt(page, 10), limit: parseInt(limit, 10) });
+  res.json({ datasets: rows, page: pageNum, limit: limitNum });
 });
 
 // ---------------------------------------------------------------------------
 // GET /datasets/:id
 // ---------------------------------------------------------------------------
 router.get('/:id', async (req: Request, res: Response) => {
-  const { id } = req.params;
+  const id = String(req.params.id);
+  if (!/^\d+$/.test(id)) {
+    res.status(400).json({ error: 'Dataset id must be a positive integer' });
+    return;
+  }
+
   const { rows: datasetRows } = await pool.query<DatasetRow>(
     'SELECT * FROM datasets WHERE id = $1',
     [id],
@@ -133,6 +146,16 @@ router.post('/', async (req: Request, res: Response) => {
   if (!owner_address || !title || !metadata_uri || !consent_hash || !price || !contributors?.length) {
     res.status(400).json({ error: 'Missing required fields' });
     return;
+  }
+  if (!/^\d+$/.test(String(price))) {
+    res.status(400).json({ error: 'price must be a non-negative integer string' });
+    return;
+  }
+  for (const c of contributors) {
+    if (!c.address || !Number.isInteger(c.basis_points) || c.basis_points < 0) {
+      res.status(400).json({ error: 'Each contributor must have a valid address and non-negative integer basis_points' });
+      return;
+    }
   }
   const bpSum = contributors.reduce((s, c) => s + c.basis_points, 0);
   if (bpSum !== 10_000) {
@@ -206,11 +229,16 @@ router.post('/', async (req: Request, res: Response) => {
  * submits the register_dataset transaction, to store the on-chain dataset id.
  */
 router.patch('/:id/confirm', async (req: Request, res: Response) => {
-  const { id } = req.params;
+  const id = String(req.params.id);
+  if (!/^\d+$/.test(id)) {
+    res.status(400).json({ error: 'Dataset id must be a positive integer' });
+    return;
+  }
+
   const { contract_dataset_id } = req.body as { contract_dataset_id: string };
 
-  if (!contract_dataset_id) {
-    res.status(400).json({ error: 'contract_dataset_id is required' });
+  if (!contract_dataset_id || !/^\d+$/.test(String(contract_dataset_id))) {
+    res.status(400).json({ error: 'contract_dataset_id must be a positive integer string' });
     return;
   }
 
@@ -228,7 +256,12 @@ router.patch('/:id/confirm', async (req: Request, res: Response) => {
 export const provenanceRouter = Router();
 
 provenanceRouter.get('/:datasetId', async (req: Request, res: Response) => {
-  const { datasetId } = req.params;
+  const datasetId = String(req.params.datasetId);
+  if (!/^\d+$/.test(datasetId)) {
+    res.status(400).json({ error: 'datasetId must be a non-negative integer' });
+    return;
+  }
+
   const events = await getProvenanceEvents(BigInt(datasetId));
   // Stringify BigInt values so JSON.stringify doesn't throw.
   const serializable = JSON.parse(
