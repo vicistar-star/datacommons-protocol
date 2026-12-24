@@ -75,7 +75,18 @@ pub enum ContractError {
     DatasetNotFound = 3,
     /// access_terms must have at least one limit set
     NoAccessTerms = 4,
+    /// price must be non-negative
+    InvalidPrice = 5,
+    /// metadata_uri must not be empty
+    InvalidMetadataUri = 6,
+    /// dataset id counter overflow
+    Overflow = 7,
 }
+
+const INSTANCE_LIFETIME_THRESHOLD: u32 = 17_280;
+const INSTANCE_BUMP_AMOUNT: u32 = 518_400;
+const PERSISTENT_LIFETIME_THRESHOLD: u32 = 17_280;
+const PERSISTENT_BUMP_AMOUNT: u32 = 518_400;
 
 // ---------------------------------------------------------------------------
 // Contract
@@ -116,6 +127,14 @@ impl DatasetRegistry {
             env.panic_with_error(ContractError::InvalidSplitSum);
         }
 
+        // Validate price and metadata URI.
+        if price < 0 {
+            env.panic_with_error(ContractError::InvalidPrice);
+        }
+        if metadata_uri.is_empty() {
+            env.panic_with_error(ContractError::InvalidMetadataUri);
+        }
+
         // At least one access dimension must be set.
         if access_terms.duration_secs.is_none() && access_terms.max_queries.is_none() {
             env.panic_with_error(ContractError::NoAccessTerms);
@@ -127,7 +146,9 @@ impl DatasetRegistry {
             .instance()
             .get(&DataKey::Counter)
             .unwrap_or(0u64);
-        let next_id = id + 1;
+        let next_id = id
+            .checked_add(1)
+            .unwrap_or_else(|| env.panic_with_error(ContractError::Overflow));
 
         let info = DatasetInfo {
             id: next_id,
@@ -139,8 +160,17 @@ impl DatasetRegistry {
             access_terms,
         };
 
-        env.storage().instance().set(&DataKey::Dataset(next_id), &info);
+        let key = DataKey::Dataset(next_id);
+        env.storage().persistent().set(&key, &info);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_LIFETIME_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
         env.storage().instance().set(&DataKey::Counter, &next_id);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
 
         // Provenance log entry #1 — DatasetRegistered event.
         #[allow(deprecated)]
@@ -154,10 +184,18 @@ impl DatasetRegistry {
 
     /// Read a dataset record by id. Panics with DatasetNotFound if missing.
     pub fn get_dataset(env: Env, id: u64) -> DatasetInfo {
-        env.storage()
-            .instance()
-            .get(&DataKey::Dataset(id))
-            .unwrap_or_else(|| env.panic_with_error(ContractError::DatasetNotFound))
+        let key = DataKey::Dataset(id);
+        let info: DatasetInfo = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| env.panic_with_error(ContractError::DatasetNotFound));
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_LIFETIME_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
+        info
     }
 }
 
@@ -397,5 +435,47 @@ mod tests {
         let events = env.events().all();
         assert!(!events.events().is_empty(), "expected DatasetRegistered event");
         let _ = id; // id confirmed above
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_reject_negative_price() {
+        let env = make_env();
+        let contract_id = env.register(DatasetRegistry, ());
+        let client = DatasetRegistryClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let owner = Address::generate(&env);
+        let contributors = sample_contributors(&env, &owner);
+
+        client.register_dataset(
+            &owner,
+            &String::from_str(&env, "ipfs://meta"),
+            &consent_hash(&env),
+            &contributors,
+            &-100i128,
+            &access_terms_time(),
+        );
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_reject_empty_metadata_uri() {
+        let env = make_env();
+        let contract_id = env.register(DatasetRegistry, ());
+        let client = DatasetRegistryClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let owner = Address::generate(&env);
+        let contributors = sample_contributors(&env, &owner);
+
+        client.register_dataset(
+            &owner,
+            &String::from_str(&env, ""),
+            &consent_hash(&env),
+            &contributors,
+            &100i128,
+            &access_terms_time(),
+        );
     }
 }

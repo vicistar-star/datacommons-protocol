@@ -60,7 +60,14 @@ pub enum DataKey {
     RegistryAddr,
     /// Address of the backend service allowed to call consume_query.
     BackendAddr,
+    /// Admin address allowed to rotate the backend signing key.
+    Admin,
 }
+
+const INSTANCE_LIFETIME_THRESHOLD: u32 = 17_280;
+const INSTANCE_BUMP_AMOUNT: u32 = 518_400;
+const PERSISTENT_LIFETIME_THRESHOLD: u32 = 17_280;
+const PERSISTENT_BUMP_AMOUNT: u32 = 518_400;
 
 // ---------------------------------------------------------------------------
 // Errors
@@ -75,6 +82,8 @@ pub enum ContractError {
     UnauthorizedCaller = 3,
     AlreadyRevoked = 4,
     NotInitialized = 5,
+    AlreadyInitialized = 6,
+    Overflow = 7,
 }
 
 // ---------------------------------------------------------------------------
@@ -90,11 +99,46 @@ impl LicenseToken {
     // Admin / initialisation
     // -----------------------------------------------------------------------
 
-    /// Set the addresses of the DatasetRegistry contract and the backend
-    /// signing address.  Must be called once after deployment.
-    pub fn initialize(env: Env, registry_addr: Address, backend_addr: Address) {
-        env.storage().instance().set(&DataKey::RegistryAddr, &registry_addr);
-        env.storage().instance().set(&DataKey::BackendAddr, &backend_addr);
+    /// Set the admin, DatasetRegistry contract, and backend signing address.
+    /// May only be called once.
+    pub fn initialize(
+        env: Env,
+        admin: Address,
+        registry_addr: Address,
+        backend_addr: Address,
+    ) {
+        if env.storage().instance().has(&DataKey::RegistryAddr) {
+            env.panic_with_error(ContractError::AlreadyInitialized);
+        }
+        admin.require_auth();
+
+        env.storage().instance().set(&DataKey::Admin, &admin);
+        env.storage()
+            .instance()
+            .set(&DataKey::RegistryAddr, &registry_addr);
+        env.storage()
+            .instance()
+            .set(&DataKey::BackendAddr, &backend_addr);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+    }
+
+    /// Rotate the backend signing address. Only callable by the admin.
+    pub fn rotate_backend(env: Env, new_backend_addr: Address) {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| env.panic_with_error(ContractError::NotInitialized));
+        admin.require_auth();
+
+        env.storage()
+            .instance()
+            .set(&DataKey::BackendAddr, &new_backend_addr);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
     }
 
     // -----------------------------------------------------------------------
@@ -160,15 +204,20 @@ impl LicenseToken {
         }
 
         // Mint the license record.
-        let license_id: u64 = env
+        let prev_id: u64 = env
             .storage()
             .instance()
             .get(&DataKey::Counter)
-            .unwrap_or(0u64)
-            + 1;
+            .unwrap_or(0u64);
+        let license_id = prev_id
+            .checked_add(1)
+            .unwrap_or_else(|| env.panic_with_error(ContractError::Overflow));
 
         let now = env.ledger().timestamp();
-        let expires_at = dataset.access_terms.duration_secs.map(|d| now + d);
+        let expires_at = dataset.access_terms.duration_secs.map(|d| {
+            now.checked_add(d)
+                .unwrap_or_else(|| env.panic_with_error(ContractError::Overflow))
+        });
         let queries_remaining = dataset.access_terms.max_queries;
 
         let record = LicenseRecord {
@@ -180,8 +229,17 @@ impl LicenseToken {
             revoked: false,
         };
 
-        env.storage().instance().set(&DataKey::License(license_id), &record);
+        let key = DataKey::License(license_id);
+        env.storage().persistent().set(&key, &record);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_LIFETIME_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
         env.storage().instance().set(&DataKey::Counter, &license_id);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
 
         // Provenance log entry #2 — LicensePurchased event.
         #[allow(deprecated)]
@@ -197,12 +255,29 @@ impl LicenseToken {
     // Access enforcement
     // -----------------------------------------------------------------------
 
-    /// Read-only check: returns the current access status of a license.
-    pub fn check_access(env: Env, license_id: u64) -> AccessStatus {
+    /// Read-only getter for full license record.
+    pub fn get_license(env: Env, license_id: u64) -> LicenseRecord {
+        let key = DataKey::License(license_id);
         let record: LicenseRecord = env
             .storage()
-            .instance()
-            .get(&DataKey::License(license_id))
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| env.panic_with_error(ContractError::LicenseNotFound));
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_LIFETIME_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
+        record
+    }
+
+    /// Read-only check: returns the current access status of a license.
+    pub fn check_access(env: Env, license_id: u64) -> AccessStatus {
+        let key = DataKey::License(license_id);
+        let record: LicenseRecord = env
+            .storage()
+            .persistent()
+            .get(&key)
             .unwrap_or_else(|| env.panic_with_error(ContractError::LicenseNotFound));
 
         if record.revoked {
@@ -242,10 +317,11 @@ impl LicenseToken {
             .unwrap_or_else(|| env.panic_with_error(ContractError::NotInitialized));
         backend_addr.require_auth();
 
+        let key = DataKey::License(license_id);
         let mut record: LicenseRecord = env
             .storage()
-            .instance()
-            .get(&DataKey::License(license_id))
+            .persistent()
+            .get(&key)
             .unwrap_or_else(|| env.panic_with_error(ContractError::LicenseNotFound));
 
         // Verify access is currently active.
@@ -257,7 +333,12 @@ impl LicenseToken {
         // Decrement query counter if applicable.
         if let Some(q) = record.queries_remaining {
             record.queries_remaining = Some(q - 1);
-            env.storage().instance().set(&DataKey::License(license_id), &record);
+            env.storage().persistent().set(&key, &record);
+            env.storage().persistent().extend_ttl(
+                &key,
+                PERSISTENT_LIFETIME_THRESHOLD,
+                PERSISTENT_BUMP_AMOUNT,
+            );
         }
 
         // Provenance log entry #3 — QueryConsumed event.
@@ -277,10 +358,11 @@ impl LicenseToken {
     pub fn revoke(env: Env, license_id: u64, caller: Address) {
         caller.require_auth();
 
+        let key = DataKey::License(license_id);
         let record: LicenseRecord = env
             .storage()
-            .instance()
-            .get(&DataKey::License(license_id))
+            .persistent()
+            .get(&key)
             .unwrap_or_else(|| env.panic_with_error(ContractError::LicenseNotFound));
 
         if record.revoked {
@@ -304,9 +386,12 @@ impl LicenseToken {
             revoked: true,
             ..record
         };
-        env.storage()
-            .instance()
-            .set(&DataKey::License(license_id), &revoked_record);
+        env.storage().persistent().set(&key, &revoked_record);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_LIFETIME_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
 
         // Provenance log entry #4 — LicenseRevoked event.
         #[allow(deprecated)]
@@ -376,8 +461,9 @@ mod tests {
         let license_id_contract = env.register(LicenseToken, ());
         let client = LicenseTokenClient::new(&env, &license_id_contract);
 
+        let admin = Address::generate(&env);
         let backend = Address::generate(&env);
-        client.initialize(&registry_id, &backend);
+        client.initialize(&admin, &registry_id, &backend);
 
         // Register a dataset owned 70/30 split between two contributors.
         let owner = Address::generate(&env);
@@ -417,8 +503,9 @@ mod tests {
         let registry_id = env.register(DatasetRegistry, ());
         let lt_id = env.register(LicenseToken, ());
         let client = LicenseTokenClient::new(&env, &lt_id);
+        let admin = Address::generate(&env);
         let backend = Address::generate(&env);
-        client.initialize(&registry_id, &backend);
+        client.initialize(&admin, &registry_id, &backend);
 
         let owner = Address::generate(&env);
         let dataset_id = register_dataset(&env, &registry_id, &owner, 100, Some(86_400), None);
@@ -438,8 +525,9 @@ mod tests {
         let registry_id = env.register(DatasetRegistry, ());
         let lt_id = env.register(LicenseToken, ());
         let client = LicenseTokenClient::new(&env, &lt_id);
+        let admin = Address::generate(&env);
         let backend = Address::generate(&env);
-        client.initialize(&registry_id, &backend);
+        client.initialize(&admin, &registry_id, &backend);
 
         let owner = Address::generate(&env);
         // 1-second duration
@@ -464,8 +552,9 @@ mod tests {
         let registry_id = env.register(DatasetRegistry, ());
         let lt_id = env.register(LicenseToken, ());
         let client = LicenseTokenClient::new(&env, &lt_id);
+        let admin = Address::generate(&env);
         let backend = Address::generate(&env);
-        client.initialize(&registry_id, &backend);
+        client.initialize(&admin, &registry_id, &backend);
 
         let owner = Address::generate(&env);
         let dataset_id = register_dataset(&env, &registry_id, &owner, 100, None, Some(2));
@@ -489,8 +578,9 @@ mod tests {
         let registry_id = env.register(DatasetRegistry, ());
         let lt_id = env.register(LicenseToken, ());
         let client = LicenseTokenClient::new(&env, &lt_id);
+        let admin = Address::generate(&env);
         let backend = Address::generate(&env);
-        client.initialize(&registry_id, &backend);
+        client.initialize(&admin, &registry_id, &backend);
 
         let owner = Address::generate(&env);
         let dataset_id = register_dataset(&env, &registry_id, &owner, 100, None, Some(1));
@@ -510,8 +600,9 @@ mod tests {
         let registry_id = env.register(DatasetRegistry, ());
         let lt_id = env.register(LicenseToken, ());
         let client = LicenseTokenClient::new(&env, &lt_id);
+        let admin = Address::generate(&env);
         let backend = Address::generate(&env);
-        client.initialize(&registry_id, &backend);
+        client.initialize(&admin, &registry_id, &backend);
 
         let owner = Address::generate(&env);
         let dataset_id = register_dataset(&env, &registry_id, &owner, 100, Some(86_400), None);
@@ -533,8 +624,9 @@ mod tests {
         let registry_id = env.register(DatasetRegistry, ());
         let lt_id = env.register(LicenseToken, ());
         let client = LicenseTokenClient::new(&env, &lt_id);
+        let admin = Address::generate(&env);
         let backend = Address::generate(&env);
-        client.initialize(&registry_id, &backend);
+        client.initialize(&admin, &registry_id, &backend);
 
         let owner = Address::generate(&env);
         let dataset_id = register_dataset(&env, &registry_id, &owner, 100, Some(86_400), None);
@@ -556,8 +648,9 @@ mod tests {
         let registry_id = env.register(DatasetRegistry, ());
         let lt_id = env.register(LicenseToken, ());
         let client = LicenseTokenClient::new(&env, &lt_id);
+        let admin = Address::generate(&env);
         let backend = Address::generate(&env);
-        client.initialize(&registry_id, &backend);
+        client.initialize(&admin, &registry_id, &backend);
 
         let owner = Address::generate(&env);
         // 2 queries OR 500s, whichever first
@@ -581,8 +674,9 @@ mod tests {
         let registry_id = env.register(DatasetRegistry, ());
         let lt_id = env.register(LicenseToken, ());
         let client = LicenseTokenClient::new(&env, &lt_id);
+        let admin = Address::generate(&env);
         let backend = Address::generate(&env);
-        client.initialize(&registry_id, &backend);
+        client.initialize(&admin, &registry_id, &backend);
 
         let owner = Address::generate(&env);
         let collab = Address::generate(&env);
@@ -608,5 +702,52 @@ mod tests {
         // owner gets 1 (floor) + 1 (remainder) = 2, collab gets 1
         assert_eq!(token.balance(&owner), 2);
         assert_eq!(token.balance(&collab), 1);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_cannot_reinitialize() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let registry_id = env.register(DatasetRegistry, ());
+        let lt_id = env.register(LicenseToken, ());
+        let client = LicenseTokenClient::new(&env, &lt_id);
+        let admin = Address::generate(&env);
+        let backend = Address::generate(&env);
+        client.initialize(&admin, &registry_id, &backend);
+
+        // Second call must panic with AlreadyInitialized.
+        let attacker = Address::generate(&env);
+        client.initialize(&attacker, &registry_id, &attacker);
+    }
+
+    #[test]
+    fn test_rotate_backend_and_get_license() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let registry_id = env.register(DatasetRegistry, ());
+        let lt_id = env.register(LicenseToken, ());
+        let client = LicenseTokenClient::new(&env, &lt_id);
+        let admin = Address::generate(&env);
+        let backend = Address::generate(&env);
+        client.initialize(&admin, &registry_id, &backend);
+
+        let new_backend = Address::generate(&env);
+        client.rotate_backend(&new_backend);
+
+        let owner = Address::generate(&env);
+        let dataset_id = register_dataset(&env, &registry_id, &owner, 100, None, Some(3));
+        let buyer = Address::generate(&env);
+        let token_addr = setup_token(&env, &buyer, 100);
+        let lic_id = client.purchase(&dataset_id, &buyer, &token_addr);
+
+        let record = client.get_license(&lic_id);
+        assert_eq!(record.license_id, lic_id);
+        assert_eq!(record.dataset_id, dataset_id);
+        assert_eq!(record.buyer, buyer);
+        assert_eq!(record.queries_remaining, Some(3));
+        assert!(!record.revoked);
     }
 }

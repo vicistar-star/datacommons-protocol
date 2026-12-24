@@ -58,16 +58,18 @@ echo "==> Initialising LicenseToken with registry address..."
 BACKEND_ADDRESS="${BACKEND_ADDRESS:-}"
 if [[ -z "$BACKEND_ADDRESS" ]]; then
   echo "    WARNING: BACKEND_ADDRESS not set — skipping initialize call."
-  echo "    Run manually: stellar contract invoke --id $LICENSE_ID --source $IDENTITY $NETWORK_FLAG -- initialize --registry_addr $REGISTRY_ID --backend_addr <BACKEND_ADDRESS>"
+  echo "    Run manually: stellar contract invoke --id $LICENSE_ID --source $IDENTITY $NETWORK_FLAG -- initialize --admin <ADMIN_ADDRESS> --registry_addr $REGISTRY_ID --backend_addr <BACKEND_ADDRESS>"
 else
+  ADMIN_ADDRESS="${ADMIN_ADDRESS:-$(stellar keys address "$IDENTITY")}"
   stellar contract invoke \
     --id "$LICENSE_ID" \
     --source "$IDENTITY" \
     $NETWORK_FLAG \
     -- initialize \
+    --admin "$ADMIN_ADDRESS" \
     --registry_addr "$REGISTRY_ID" \
     --backend_addr "$BACKEND_ADDRESS"
-  echo "    LicenseToken initialized."
+  echo "    LicenseToken initialized (admin=$ADMIN_ADDRESS)."
 fi
 
 echo ""
