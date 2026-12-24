@@ -6,6 +6,34 @@
  */
 
 const API_URL = (import.meta.env.VITE_API_URL as string | undefined) ?? 'http://localhost:4000';
+const REQUEST_TIMEOUT_MS = 15_000;
+
+async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(input, { ...init, signal: controller.signal });
+    if (!res.ok) {
+      const text = await res.text();
+      let message = text;
+      try {
+        const parsed = JSON.parse(text) as { error?: string };
+        if (parsed?.error) message = parsed.error;
+      } catch {
+        // Use raw text when response is not JSON.
+      }
+      throw new Error(message || `Request failed with status ${res.status}`);
+    }
+    return res;
+  } catch (err) {
+    if ((err as Error)?.name === 'AbortError') {
+      throw new Error('Request timed out. Please try again.');
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // ---------------------------------------------------------------------------
 // Types matching backend response shapes
@@ -69,14 +97,12 @@ export async function fetchDatasets(
   if (params.q) qs.set('q', params.q);
   if (params.category) qs.set('category', params.category);
   if (params.page) qs.set('page', String(params.page));
-  const res = await fetch(`${API_URL}/datasets?${qs}`);
-  if (!res.ok) throw new Error(await res.text());
+  const res = await apiFetch(`${API_URL}/datasets?${qs}`);
   return res.json();
 }
 
 export async function fetchDataset(id: string | number): Promise<DatasetDTO> {
-  const res = await fetch(`${API_URL}/datasets/${id}`);
-  if (!res.ok) throw new Error(await res.text());
+  const res = await apiFetch(`${API_URL}/datasets/${id}`);
   return res.json();
 }
 
@@ -97,12 +123,11 @@ export interface RegisterDatasetPayload {
 export async function registerDataset(
   payload: RegisterDatasetPayload,
 ): Promise<{ dataset_id: number; unsigned_xdr: string; message: string }> {
-  const res = await fetch(`${API_URL}/datasets`, {
+  const res = await apiFetch(`${API_URL}/datasets`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
   });
-  if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
 
@@ -110,12 +135,11 @@ export async function confirmDatasetRegistration(
   dbId: number,
   contractDatasetId: string,
 ): Promise<void> {
-  const res = await fetch(`${API_URL}/datasets/${dbId}/confirm`, {
+  await apiFetch(`${API_URL}/datasets/${dbId}/confirm`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ contract_dataset_id: contractDatasetId }),
   });
-  if (!res.ok) throw new Error(await res.text());
 }
 
 // ---------------------------------------------------------------------------
@@ -128,7 +152,7 @@ export async function buildPurchaseTx(
 ): Promise<string> {
   const stablecoin =
     (import.meta.env.VITE_STABLECOIN_CONTRACT_ID as string | undefined) ?? '';
-  const res = await fetch(`${API_URL}/licenses/build-purchase`, {
+  const res = await apiFetch(`${API_URL}/licenses/build-purchase`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -137,7 +161,6 @@ export async function buildPurchaseTx(
       payment_token: stablecoin,
     }),
   });
-  if (!res.ok) throw new Error(await res.text());
   const data = await res.json() as { unsigned_xdr: string };
   return data.unsigned_xdr;
 }
@@ -147,18 +170,16 @@ export async function confirmPurchase(
   buyerAddress: string,
   datasetId?: number,
 ): Promise<{ tx_hash: string; contract_license_id: string | null }> {
-  const res = await fetch(`${API_URL}/licenses/purchase`, {
+  const res = await apiFetch(`${API_URL}/licenses/purchase`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ signed_xdr: signedXdr, buyer_address: buyerAddress, dataset_id: datasetId }),
   });
-  if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
 
 export async function fetchMyLicenses(walletAddress: string): Promise<LicenseDTO[]> {
-  const res = await fetch(`${API_URL}/licenses/mine?wallet=${encodeURIComponent(walletAddress)}`);
-  if (!res.ok) throw new Error(await res.text());
+  const res = await apiFetch(`${API_URL}/licenses/mine?wallet=${encodeURIComponent(walletAddress)}`);
   const data = await res.json() as { licenses: LicenseDTO[] };
   return data.licenses;
 }
@@ -171,11 +192,10 @@ export async function submitQuery(
   licenseId: string,
   query: { type: 'count' } | { type: 'sample'; n: number } | { type: 'filter'; field: string; value: string },
 ): Promise<QueryResult> {
-  const res = await fetch(`${API_URL}/query/${encodeURIComponent(licenseId)}`, {
+  const res = await apiFetch(`${API_URL}/query/${encodeURIComponent(licenseId)}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(query),
   });
-  if (!res.ok) throw new Error(await res.text());
   return res.json();
 }
