@@ -7,33 +7,55 @@ on:
     branches: [main, master]
 
 jobs:
-  build:
+  contracts:
+    name: Contracts (Test & Wasm Build)
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - name: Contracts
-            dir: contracts
-            run: soroban contract build
-          - name: Backend
-            dir: backend
-            run: npm run build
-          - name: Frontend
-            dir: frontend
-            run: npm run build
+    defaults:
+      run:
+        working-directory: contracts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: contracts
+      - name: Run contract unit tests
+        run: cargo test
+      - name: Build release Wasm artifacts
+        run: cargo build --release --target wasm32-unknown-unknown
 
-  test:
-    needs: build
+  backend:
+    name: Backend (Build & Test)
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        include:
-          - name: Contract Tests
-            dir: contracts
-            run: cargo test
-          - name: Backend Tests
-            dir: backend
-            run: npm test
-          - name: Frontend Tests
-            dir: frontend
-            run: npm test
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+
+  frontend:
+    name: Frontend (Build & Test)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
