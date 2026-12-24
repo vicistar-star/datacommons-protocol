@@ -32,14 +32,20 @@ else
   DEPLOY_DOC="$DOCS_DIR/testnet-deployment.md"
 fi
 
-echo "==> Building contracts (target: wasm32-unknown-unknown)..."
+echo "==> Building contracts..."
 cd "$CONTRACTS_DIR"
 stellar contract build
+
+if [[ -f "target/wasm32v1-none/release/dataset_registry.wasm" ]]; then
+  WASM_DIR="target/wasm32v1-none/release"
+else
+  WASM_DIR="target/wasm32-unknown-unknown/release"
+fi
 
 echo ""
 echo "==> Deploying dataset-registry..."
 REGISTRY_ID=$(stellar contract deploy \
-  --wasm "target/wasm32-unknown-unknown/release/dataset_registry.wasm" \
+  --wasm "$WASM_DIR/dataset_registry.wasm" \
   --source "$IDENTITY" \
   $NETWORK_FLAG)
 echo "    DatasetRegistry: $REGISTRY_ID"
@@ -47,7 +53,7 @@ echo "    DatasetRegistry: $REGISTRY_ID"
 echo ""
 echo "==> Deploying license-token..."
 LICENSE_ID=$(stellar contract deploy \
-  --wasm "target/wasm32-unknown-unknown/release/license_token.wasm" \
+  --wasm "$WASM_DIR/license_token.wasm" \
   --source "$IDENTITY" \
   $NETWORK_FLAG)
 echo "    LicenseToken: $LICENSE_ID"

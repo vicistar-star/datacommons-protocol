@@ -8,7 +8,7 @@ description = "LicenseToken contract: license purchase, revenue split execution,
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-soroban-sdk = { workspace = true }
+soroban-sdk = { workspace = true, features = ["alloc"] }
 dataset-registry = { path = "../dataset-registry" }
 revenue-split = { path = "../revenue-split" }
 
