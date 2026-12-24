@@ -5,6 +5,9 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import request from 'supertest';
+import { Keypair } from '@stellar/stellar-sdk';
+
+const TEST_OWNER = Keypair.random().publicKey();
 
 // ---------------------------------------------------------------------------
 // Mock DB pool
@@ -121,13 +124,13 @@ describe('POST /datasets', () => {
     const res = await request(app)
       .post('/datasets')
       .send({
-        owner_address: 'GOWNER',
+        owner_address: TEST_OWNER,
         title: 'New Dataset',
         metadata_uri: 'ipfs://Qmnew',
         consent_hash: '00'.repeat(32),
         price: '500000',
         duration_secs: '86400',
-        contributors: [{ address: 'GOWNER', basis_points: 10000 }],
+        contributors: [{ address: TEST_OWNER, basis_points: 10000 }],
       });
     expect(res.status).toBe(201);
     expect(res.body.unsigned_xdr).toBe('FAKEXDR==');
@@ -138,13 +141,13 @@ describe('POST /datasets', () => {
     const res = await request(app)
       .post('/datasets')
       .send({
-        owner_address: 'GOWNER',
+        owner_address: TEST_OWNER,
         title: 'Bad Dataset',
         metadata_uri: 'ipfs://Qmbad',
         consent_hash: '00'.repeat(32),
         price: '500000',
         duration_secs: '86400',
-        contributors: [{ address: 'GOWNER', basis_points: 5000 }],
+        contributors: [{ address: TEST_OWNER, basis_points: 5000 }],
       });
     expect(res.status).toBe(400);
     expect(res.body.error).toMatch(/10000/);
@@ -154,12 +157,12 @@ describe('POST /datasets', () => {
     const res = await request(app)
       .post('/datasets')
       .send({
-        owner_address: 'GOWNER',
+        owner_address: TEST_OWNER,
         title: 'No Terms',
         metadata_uri: 'ipfs://Qmnt',
         consent_hash: '00'.repeat(32),
         price: '500000',
-        contributors: [{ address: 'GOWNER', basis_points: 10000 }],
+        contributors: [{ address: TEST_OWNER, basis_points: 10000 }],
       });
     expect(res.status).toBe(400);
   });

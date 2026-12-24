@@ -7,6 +7,7 @@
  */
 
 import { Router, Request, Response } from 'express';
+import { StrKey } from '@stellar/stellar-sdk';
 import pool from '../db/pool';
 import { DatasetRow, ContributorRow } from '../db/models';
 import {
@@ -14,6 +15,7 @@ import {
   getDataset,
   getProvenanceEvents,
 } from '../chain/client';
+import { requireWalletAuth, AuthenticatedRequest } from '../middleware/auth';
 
 const router = Router();
 
@@ -147,13 +149,21 @@ router.post('/', async (req: Request, res: Response) => {
     res.status(400).json({ error: 'Missing required fields' });
     return;
   }
+  if (!StrKey.isValidEd25519PublicKey(owner_address)) {
+    res.status(400).json({ error: 'owner_address must be a valid Stellar Ed25519 public key' });
+    return;
+  }
+  if (!/^[0-9a-fA-F]{64}$/.test(consent_hash)) {
+    res.status(400).json({ error: 'consent_hash must be a 64-character SHA-256 hex string' });
+    return;
+  }
   if (!/^\d+$/.test(String(price))) {
     res.status(400).json({ error: 'price must be a non-negative integer string' });
     return;
   }
   for (const c of contributors) {
-    if (!c.address || !Number.isInteger(c.basis_points) || c.basis_points < 0) {
-      res.status(400).json({ error: 'Each contributor must have a valid address and non-negative integer basis_points' });
+    if (!c.address || !StrKey.isValidEd25519PublicKey(c.address) || !Number.isInteger(c.basis_points) || c.basis_points < 0) {
+      res.status(400).json({ error: 'Each contributor must have a valid Stellar public key and non-negative integer basis_points' });
       return;
     }
   }
@@ -228,7 +238,7 @@ router.post('/', async (req: Request, res: Response) => {
  * PATCH /datasets/:id/confirm — called after the owner's wallet signs and
  * submits the register_dataset transaction, to store the on-chain dataset id.
  */
-router.patch('/:id/confirm', async (req: Request, res: Response) => {
+router.patch('/:id/confirm', requireWalletAuth, async (req: AuthenticatedRequest, res: Response) => {
   const id = String(req.params.id);
   if (!/^\d+$/.test(id)) {
     res.status(400).json({ error: 'Dataset id must be a positive integer' });
@@ -240,6 +250,18 @@ router.patch('/:id/confirm', async (req: Request, res: Response) => {
   if (!contract_dataset_id || !/^\d+$/.test(String(contract_dataset_id))) {
     res.status(400).json({ error: 'contract_dataset_id must be a positive integer string' });
     return;
+  }
+
+  if (req.walletAddress) {
+    const { rows } = await pool.query<DatasetRow>('SELECT owner_address FROM datasets WHERE id = $1', [id]);
+    if (!rows.length) {
+      res.status(404).json({ error: 'Dataset not found' });
+      return;
+    }
+    if (rows[0].owner_address !== req.walletAddress) {
+      res.status(403).json({ error: 'Only the dataset owner can confirm registration' });
+      return;
+    }
   }
 
   await pool.query(

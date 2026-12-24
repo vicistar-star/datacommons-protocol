@@ -8,13 +8,13 @@
 
 import { Router, Request, Response } from 'express';
 import pool from '../db/pool';
-import { LicenseRow, DatasetRow } from '../db/models';
+import { LicenseRow } from '../db/models';
 import {
   submitSignedTransaction,
   checkAccess,
-  licenseContractId,
   buildPurchaseTx,
 } from '../chain/client';
+import { requireWalletAuth, AuthenticatedRequest } from '../middleware/auth';
 import {
   Contract,
   TransactionBuilder,
@@ -131,10 +131,14 @@ router.post('/purchase', async (req: Request, res: Response) => {
 // ---------------------------------------------------------------------------
 // GET /licenses/mine
 // ---------------------------------------------------------------------------
-router.get('/mine', async (req: Request, res: Response) => {
-  const walletAddress = req.query.wallet as string;
+router.get('/mine', requireWalletAuth, async (req: AuthenticatedRequest, res: Response) => {
+  const walletAddress = (req.query.wallet as string) || req.walletAddress;
   if (!walletAddress) {
     res.status(400).json({ error: 'wallet query parameter is required' });
+    return;
+  }
+  if (req.walletAddress && req.walletAddress !== walletAddress) {
+    res.status(403).json({ error: 'Authenticated wallet does not match requested wallet' });
     return;
   }
 

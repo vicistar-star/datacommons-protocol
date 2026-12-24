@@ -3,6 +3,10 @@
  */
 import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
+import { Keypair } from '@stellar/stellar-sdk';
+
+const KEY_A = Keypair.random().publicKey();
+const KEY_B = Keypair.random().publicKey();
 
 vi.mock('../db/pool', () => ({
   default: {
@@ -49,16 +53,42 @@ describe('Input validation guards', () => {
 
   it('rejects negative contributor basis_points even if sum is 10000', async () => {
     const res = await request(app).post('/datasets').send({
-      owner_address: 'GOWNER',
+      owner_address: KEY_A,
       title: 'Bad Split',
       metadata_uri: 'ipfs://Qm',
       consent_hash: '00'.repeat(32),
       price: '100',
       duration_secs: '3600',
       contributors: [
-        { address: 'GA', basis_points: -5000 },
-        { address: 'GB', basis_points: 15000 },
+        { address: KEY_A, basis_points: -5000 },
+        { address: KEY_B, basis_points: 15000 },
       ],
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it('rejects invalid Stellar public key in POST /datasets with 400', async () => {
+    const res = await request(app).post('/datasets').send({
+      owner_address: 'INVALID_KEY',
+      title: 'Bad Key',
+      metadata_uri: 'ipfs://Qm',
+      consent_hash: '00'.repeat(32),
+      price: '100',
+      duration_secs: '3600',
+      contributors: [{ address: KEY_A, basis_points: 10000 }],
+    });
+    expect(res.status).toBe(400);
+  });
+
+  it('rejects non-SHA256 consent_hash in POST /datasets with 400', async () => {
+    const res = await request(app).post('/datasets').send({
+      owner_address: KEY_A,
+      title: 'Bad Hash',
+      metadata_uri: 'ipfs://Qm',
+      consent_hash: 'not-a-sha256',
+      price: '100',
+      duration_secs: '3600',
+      contributors: [{ address: KEY_A, basis_points: 10000 }],
     });
     expect(res.status).toBe(400);
   });

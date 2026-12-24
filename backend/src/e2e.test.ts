@@ -18,6 +18,9 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
+import { Keypair } from '@stellar/stellar-sdk';
+
+const E2E_OWNER = Keypair.random().publicKey();
 
 // ---------------------------------------------------------------------------
 // Per-scenario access-status state machine
@@ -169,14 +172,14 @@ describe('Scenario A: time-boxed license', () => {
     const res = await request(app)
       .post('/datasets')
       .send({
-        owner_address: 'GOWNER_E2E',
+        owner_address: E2E_OWNER,
         title: 'Agri Yield Dataset',
         description: 'Crop yield data from West and East Africa',
         metadata_uri: 'ipfs://QmAgri',
         consent_hash: '00'.repeat(32),
         price: '2000000',
         duration_secs: '86400',      // time-boxed: 24 h
-        contributors: [{ address: 'GOWNER_E2E', basis_points: 10000 }],
+        contributors: [{ address: E2E_OWNER, basis_points: 10000 }],
         category: 'agri',
       });
     expect(res.status).toBe(201);
