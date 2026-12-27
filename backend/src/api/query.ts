@@ -14,11 +14,12 @@
  *     returned.
  */
 
-import { Router, Request, Response } from 'express';
+import { Router, Response } from 'express';
 import pool from '../db/pool';
 import { LicenseRow, DatasetRow } from '../db/models';
 import { checkAccess, consumeQuery } from '../chain/client';
 import { downloadAndDecrypt } from '../storage/index';
+import { requireWalletAuth, AuthenticatedRequest } from '../middleware/auth';
 
 const router = Router();
 
@@ -28,7 +29,11 @@ const router = Router();
 
 /**
  * Supported query types.
- * MVP supports: count, sample (N random rows), filter (equality match on field).
+ * Supports:
+ *   - count
+ *   - sample (N random rows)
+ *   - filter (equality match on field)
+ *   - aggregate (privacy-preserving numeric summary: sum | avg | min | max)
  *
  * The raw dataset file is expected to be newline-delimited JSON (NDJSON).
  * If the file is not NDJSON, count returns the byte length and other queries
@@ -37,7 +42,11 @@ const router = Router();
 type QueryRequest =
   | { type: 'count' }
   | { type: 'sample'; n: number }
-  | { type: 'filter'; field: string; value: string | number };
+  | { type: 'filter'; field: string; value: string | number }
+  | { type: 'aggregate'; field: string; op: 'sum' | 'avg' | 'min' | 'max' };
+
+const FORBIDDEN_FIELDS = new Set(['__proto__', 'constructor', 'prototype']);
+const VALID_AGG_OPS = new Set(['sum', 'avg', 'min', 'max']);
 
 function executeQuery(plaintext: Buffer, query: QueryRequest): unknown {
   // Attempt to parse as NDJSON.
@@ -81,13 +90,43 @@ function executeQuery(plaintext: Buffer, query: QueryRequest): unknown {
       });
       return { results: matched, matched: matched.length, total: records.length };
     }
+
+    case 'aggregate': {
+      const values: number[] = [];
+      for (const r of records) {
+        const obj = r as Record<string, unknown>;
+        const raw = obj[query.field];
+        if (typeof raw === 'number' && Number.isFinite(raw)) {
+          values.push(raw);
+        }
+      }
+      if (values.length === 0) {
+        return { field: query.field, op: query.op, value: null, matched: 0, total: records.length };
+      }
+      let value: number;
+      switch (query.op) {
+        case 'sum':
+          value = values.reduce((a, b) => a + b, 0);
+          break;
+        case 'avg':
+          value = values.reduce((a, b) => a + b, 0) / values.length;
+          break;
+        case 'min':
+          value = Math.min(...values);
+          break;
+        case 'max':
+          value = Math.max(...values);
+          break;
+      }
+      return { field: query.field, op: query.op, value, matched: values.length, total: records.length };
+    }
   }
 }
 
 // ---------------------------------------------------------------------------
 // POST /query/:licenseId
 // ---------------------------------------------------------------------------
-router.post('/:licenseId', async (req: Request, res: Response) => {
+router.post('/:licenseId', requireWalletAuth, async (req: AuthenticatedRequest, res: Response) => {
   const rawLicenseId = String(req.params.licenseId);
   if (!/^\d+$/.test(rawLicenseId)) {
     res.status(400).json({ error: 'licenseId must be a non-negative integer' });
@@ -96,8 +135,8 @@ router.post('/:licenseId', async (req: Request, res: Response) => {
   const licenseId = BigInt(rawLicenseId);
   const query = req.body as QueryRequest;
 
-  if (!query?.type || !['count', 'sample', 'filter'].includes(query.type)) {
-    res.status(400).json({ error: 'query.type is required (count | sample | filter)' });
+  if (!query?.type || !['count', 'sample', 'filter', 'aggregate'].includes(query.type)) {
+    res.status(400).json({ error: 'query.type is required (count | sample | filter | aggregate)' });
     return;
   }
   if (query.type === 'sample') {
@@ -107,9 +146,19 @@ router.post('/:licenseId', async (req: Request, res: Response) => {
     }
   }
   if (query.type === 'filter') {
-    const forbidden = new Set(['__proto__', 'constructor', 'prototype']);
-    if (!query.field || typeof query.field !== 'string' || forbidden.has(query.field) || query.value === undefined) {
+    if (!query.field || typeof query.field !== 'string' || FORBIDDEN_FIELDS.has(query.field) || query.value === undefined) {
       res.status(400).json({ error: 'filter query requires a valid field and value' });
+      return;
+    }
+  }
+  if (query.type === 'aggregate') {
+    if (
+      !query.field ||
+      typeof query.field !== 'string' ||
+      FORBIDDEN_FIELDS.has(query.field) ||
+      !VALID_AGG_OPS.has(query.op)
+    ) {
+      res.status(400).json({ error: 'aggregate query requires a valid field and op (sum | avg | min | max)' });
       return;
     }
   }
@@ -139,6 +188,12 @@ router.post('/:licenseId', async (req: Request, res: Response) => {
 
   const license = licenseRows[0];
 
+  // When authenticated via Stellar wallet signature, verify caller owns this license.
+  if (req.walletAddress && license.buyer_address !== req.walletAddress) {
+    res.status(403).json({ error: 'Authenticated wallet does not own this license' });
+    return;
+  }
+
   const { rows: datasetRows } = await pool.query<DatasetRow>(
     'SELECT * FROM datasets WHERE id = $1',
     [license.dataset_id],
@@ -157,6 +212,18 @@ router.post('/:licenseId', async (req: Request, res: Response) => {
 
   const dataset = datasetRows[0];
   const contractDatasetId = BigInt(dataset.contract_dataset_id ?? '0');
+
+  // Record persistent provenance entry (best-effort; never fail query on audit log error).
+  pool.query(
+    `INSERT INTO provenance_events (dataset_id, license_id, topic, actor_address, payload)
+     VALUES ($1, $2, 'LICENSE/Query', $3, $4)`,
+    [
+      contractDatasetId.toString(),
+      licenseId.toString(),
+      req.walletAddress ?? license.buyer_address,
+      JSON.stringify({ query_type: query.type }),
+    ],
+  ).catch(() => {});
 
   // Download and decrypt the file — key released only after license verified above.
   const plaintext = await downloadAndDecrypt(dataset.metadata_uri, contractDatasetId);

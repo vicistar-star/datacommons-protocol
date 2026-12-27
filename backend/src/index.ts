@@ -29,7 +29,10 @@ const allowedOrigin = process.env.CORS_ORIGIN || '*';
 app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('Access-Control-Allow-Origin', allowedOrigin);
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,OPTIONS');
-  res.setHeader('Access-Control-Allow-Headers', 'Content-Type,Authorization');
+  res.setHeader(
+    'Access-Control-Allow-Headers',
+    'Content-Type,Authorization,X-Stellar-Address,X-Stellar-Timestamp,X-Stellar-Signature',
+  );
   if (req.method === 'OPTIONS') {
     res.status(204).end();
     return;

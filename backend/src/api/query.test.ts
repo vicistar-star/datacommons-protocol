@@ -184,6 +184,63 @@ describe('POST /query/:licenseId', () => {
     expect(res.body.result.matched).toBe(2);
   });
 
+  it('executes privacy-preserving aggregate queries (sum, avg, min, max)', async () => {
+    const sumRes = await request(app)
+      .post('/query/1')
+      .send({ type: 'aggregate', field: 'value', op: 'sum' });
+    expect(sumRes.status).toBe(200);
+    expect(sumRes.body.result).toMatchObject({ field: 'value', op: 'sum', value: 148, matched: 3, total: 3 });
+
+    const avgRes = await request(app)
+      .post('/query/1')
+      .send({ type: 'aggregate', field: 'value', op: 'avg' });
+    expect(avgRes.status).toBe(200);
+    expect(avgRes.body.result.value).toBeCloseTo(148 / 3);
+
+    const minRes = await request(app)
+      .post('/query/1')
+      .send({ type: 'aggregate', field: 'value', op: 'min' });
+    expect(minRes.status).toBe(200);
+    expect(minRes.body.result.value).toBe(7);
+
+    const maxRes = await request(app)
+      .post('/query/1')
+      .send({ type: 'aggregate', field: 'value', op: 'max' });
+    expect(maxRes.status).toBe(200);
+    expect(maxRes.body.result.value).toBe(99);
+  });
+
+  it('rejects invalid aggregate op or prototype-pollution field', async () => {
+    const badOp = await request(app)
+      .post('/query/1')
+      .send({ type: 'aggregate', field: 'value', op: 'median' });
+    expect(badOp.status).toBe(400);
+
+    const badField = await request(app)
+      .post('/query/1')
+      .send({ type: 'aggregate', field: 'constructor', op: 'sum' });
+    expect(badField.status).toBe(400);
+  });
+
+  it('rejects authenticated wallet that does not own the license', async () => {
+    const { Keypair } = await import('@stellar/stellar-sdk');
+    const { buildAuthPayload } = await import('../middleware/auth');
+    const kp = Keypair.random();
+    const ts = String(Math.floor(Date.now() / 1000));
+    const payload = buildAuthPayload('POST', '/query/1', ts);
+    const sig = Buffer.from(kp.sign(Buffer.from(payload, 'utf8'))).toString('base64');
+
+    const res = await request(app)
+      .post('/query/1')
+      .set('X-Stellar-Address', kp.publicKey())
+      .set('X-Stellar-Timestamp', ts)
+      .set('X-Stellar-Signature', sig)
+      .send({ type: 'count' });
+    expect(res.status).toBe(403);
+    expect(res.body.error).toMatch(/does not own/);
+    expect(mockConsumeQueryCalled).toBe(0);
+  });
+
   it('denies access when status is Expired', async () => {
     mockAccessStatus = 'Expired';
     const res = await request(app)
