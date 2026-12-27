@@ -13,6 +13,15 @@
 
 import 'dotenv/config';
 import crypto from 'crypto';
+import {
+  encryptWithEnvelope,
+  decryptWithEnvelope,
+  getKmsProvider,
+  KeyManagementProvider,
+  WrappedDataKey,
+} from './kms';
+
+export * from './kms';
 
 // ---------------------------------------------------------------------------
 // Key derivation
@@ -153,6 +162,46 @@ export async function encryptAndUpload(plaintext: Buffer, datasetId: bigint): Pr
 export async function downloadAndDecrypt(cid: string, datasetId: bigint): Promise<Buffer> {
   const blob = await downloadEncryptedFromIPFS(cid);
   return decryptDataset(blob, datasetId);
+}
+
+/**
+ * Envelope-encryption upload: generates a random per-dataset DEK wrapped by
+ * the configured KMS provider (per-owner local HKDF in dev, external HTTP KMS
+ * in production) and uploads only the ciphertext + IV + authTag to IPFS.
+ */
+export async function encryptAndUploadEnvelope(
+  plaintext: Buffer,
+  datasetId: bigint,
+  ownerAddress: string,
+  provider: KeyManagementProvider = getKmsProvider(),
+): Promise<{ cid: string } & WrappedDataKey> {
+  const envelope = await encryptWithEnvelope(plaintext, datasetId, ownerAddress, provider);
+  const cid = await uploadEncryptedToIPFS({
+    ciphertext: envelope.ciphertext,
+    iv: envelope.iv,
+    authTag: envelope.authTag,
+  });
+  return {
+    cid,
+    wrappedDek: envelope.wrappedDek,
+    provider: envelope.kmsProvider,
+    keyVersion: envelope.keyVersion,
+  };
+}
+
+/**
+ * Envelope-encryption download: fetches ciphertext from IPFS and unwraps the
+ * per-dataset DEK via the configured KMS provider.
+ */
+export async function downloadAndDecryptEnvelope(
+  cid: string,
+  wrappedDek: string,
+  datasetId: bigint,
+  ownerAddress: string,
+  provider: KeyManagementProvider = getKmsProvider(),
+): Promise<Buffer> {
+  const blob = await downloadEncryptedFromIPFS(cid);
+  return decryptWithEnvelope(blob, wrappedDek, datasetId, ownerAddress, provider);
 }
 
 // ---------------------------------------------------------------------------

@@ -53,3 +53,12 @@ export interface ProvenanceEventRow {
   payload: unknown;
   created_at: Date;
 }
+
+export interface DatasetKeyRow {
+  dataset_id: string;
+  owner_address: string;
+  kms_provider: string;
+  wrapped_dek: string;
+  key_version: number;
+  created_at: Date;
+}

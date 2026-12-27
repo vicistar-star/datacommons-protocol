@@ -125,6 +125,20 @@ export async function migrate(): Promise<void> {
         ON provenance_events(dataset_id, created_at DESC)
     `);
 
+    // -----------------------------------------------------------------------
+    // dataset_keys (per-dataset envelope-encrypted DEKs wrapped by KMS/owner)
+    // -----------------------------------------------------------------------
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS dataset_keys (
+        dataset_id    BIGINT PRIMARY KEY,
+        owner_address TEXT   NOT NULL,
+        kms_provider  TEXT   NOT NULL DEFAULT 'local',
+        wrapped_dek   TEXT   NOT NULL,
+        key_version   INT    NOT NULL DEFAULT 1,
+        created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+
     await client.query('COMMIT');
     console.log('Migration complete.');
   } catch (err) {
