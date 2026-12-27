@@ -144,19 +144,24 @@ flowchart TB
 
 **`DatasetRegistry`**
 - `register_dataset(owner, metadata_uri, consent_hash, contributors: Vec<(Address, u32)>, price, access_terms) -> DatasetId`
-- `get_dataset(id) -> DatasetInfo`
-- Validates `contributors` basis points sum to 10,000.
+- `get_dataset(id) -> DatasetInfo` / `get_dataset_count() -> u64`
+- `set_dataset_active(id, owner, active)` — pause/reactivate dataset for new purchases (owner-only).
+- `update_metadata(id, owner, new_metadata_uri)` — update metadata URI without altering `consent_hash` or splits (owner-only).
+- Validates strictly positive `basis_points` summing to 10,000 using checked arithmetic.
 - Emits `DatasetRegistered` event (immutable provenance entry #1).
 
-**`LicenseToken`** (NFT-like, one token instance per purchase)
+**`LicenseToken`** (transferable license token, one record per purchase)
+- `initialize(admin, registry_addr, backend_addr)` / `rotate_backend(new_backend_addr)`
+- `add_payment_token(token)` / `remove_payment_token(token)` / `is_payment_token_allowed(token)` — enforces an allowlist of accepted SEP-41 tokens (e.g. USDC, EURC).
 - `purchase(dataset_id, buyer, payment_token) -> LicenseId`
-  - Transfers stablecoin from buyer to contract.
-  - Splits payment per `DatasetRegistry` contributor table, in the same call.
-  - Mints license record: `{ license_id, dataset_id, buyer, expires_at: Option<u64>, queries_remaining: Option<u32> }`.
+  - Rejects paused datasets and unapproved payment tokens.
+  - Transfers stablecoin from buyer to contract and splits payment per `DatasetRegistry` contributor table in the same call.
+  - Mints license record: `{ license_id, dataset_id, buyer, expires_at, queries_remaining, payment_token, paid_amount, revoked }`.
   - Emits `LicensePurchased` event (provenance entry #2).
+- `owner_of(license_id)` / `balance_of(owner)` / `transfer_license(from, to, license_id)` — transfer active licenses only.
 - `check_access(license_id) -> AccessStatus` — read-only; used by the backend proxy before serving data.
-- `consume_query(license_id)` — decrements `queries_remaining`; callable only by the registered backend service address; emits `QueryConsumed` event.
-- `revoke(license_id)` — dataset owner can revoke on consent withdrawal (health-data requirement); emits `LicenseRevoked` event.
+- `consume_query(license_id)` — decrements `queries_remaining`; callable only by the registered backend service address; emits `QueryConsumed` event with remaining count.
+- `revoke(license_id, caller)` — dataset owner can revoke on consent withdrawal (health-data requirement); emits `LicenseRevoked` event.
 
 **`RevenueSplit`** (library/module, not a separate deployed contract in the MVP)
 - Pure function: given a payment amount and a contributor table, computes per-address transfer amounts, handling rounding remainder deterministically (remainder to dataset owner).
@@ -349,8 +354,8 @@ VITE_STABLECOIN_CONTRACT_ID=
 | `POST` | `/datasets` | Register dataset metadata off-chain (paired with on-chain `register_dataset`) |
 | `POST` | `/licenses/purchase` | Submit signed purchase transaction, confirm on-chain, unlock access |
 | `GET` | `/licenses/mine` | Buyer's active/expired licenses |
-| `POST` | `/query/:licenseId` | Proxy a metered query against a dataset (query-based licenses only) |
-| `GET` | `/provenance/:datasetId` | Full on-chain event history for a dataset (register/purchase/query/revoke) |
+| `POST` | `/query/:licenseId` | Wallet-authenticated metered query (`count`, `sample`, `filter`, or `aggregate`: `sum`/`avg`/`min`/`max`) |
+| `GET` | `/provenance/:datasetId` | Dataset-filtered provenance history (merges Soroban RPC events with persistent DB `provenance_events`) |
 
 Full OpenAPI spec: `docs/api-spec.yaml` (generated as the backend stabilizes).
 
