@@ -397,29 +397,42 @@ const MyLicensesPage: React.FC = () => {
 
   if (!address) {
     return (
-      <div style={{ textAlign: 'center', marginTop: '4rem' }}>
-        <h1 style={h1Style}>My Licenses</h1>
-        <p style={{ color: '#64748b', marginBottom: '1.5rem' }}>
-          Connect your wallet to view your licenses.
+      <div className="connect-hero">
+        <div className="hero-eyebrow" style={{ background: 'var(--primary-soft)', color: 'var(--primary)', borderColor: '#bfdbfe' }}>
+          Stellar Wallet Required
+        </div>
+        <h1 className="page-title">My Licenses</h1>
+        <p style={{ color: 'var(--text-muted)', margin: '0.5rem 0 1.5rem', fontSize: '0.96rem', lineHeight: 1.6 }}>
+          Connect your wallet to view your licenses, run wallet-signed aggregate queries, and off-ramp USDC payouts via SEP-24.
         </p>
-        <button onClick={connect} style={connectBtnStyle}>Connect Wallet</button>
+        <button onClick={connect} className="btn btn-primary" style={{ padding: '0.7rem 1.5rem', fontSize: '0.98rem' }}>
+          Connect Wallet
+        </button>
       </div>
     );
   }
 
   return (
-    <div>
-      <h1 style={h1Style}>My Licenses</h1>
-      <p style={{ color: '#64748b', marginBottom: '1.25rem', fontSize: '0.9rem' }}>
-        Wallet: <code style={{ background: '#f1f5f9', padding: '0.1rem 0.4rem', borderRadius: '4px' }}>{address}</code>
-      </p>
+    <div style={{ maxWidth: '880px', margin: '0 auto' }}>
+      <div className="page-header">
+        <h1 className="page-title">My Licenses</h1>
+        <p className="page-subtitle">
+          Wallet: <code style={{ background: 'var(--surface-muted)', padding: '0.15rem 0.45rem', borderRadius: '6px', fontSize: '0.82rem' }}>{address}</code>
+        </p>
+      </div>
 
-      {loading && <p>Loading licenses…</p>}
-      {error && <p style={{ color: '#ef4444' }}>Error: {error}</p>}
+      {loading && (
+        <div className="state-card">
+          <h3>Loading licenses…</h3>
+          <p>Checking live access status on Stellar Soroban.</p>
+        </div>
+      )}
+      {error && <div className="alert alert-error">Error: {error}</div>}
       {!loading && !error && licenses.length === 0 && (
-        <div style={{ color: '#64748b', textAlign: 'center', marginTop: '3rem' }}>
-          <p>No licenses yet.</p>
-          <Link to="/" style={{ color: '#3b82f6' }}>Browse the Marketplace →</Link>
+        <div className="state-card">
+          <h3>No licenses yet</h3>
+          <p>Browse verified research datasets and purchase a time-boxed or query-metered license.</p>
+          <Link to="/" className="btn btn-primary">Browse the Marketplace →</Link>
         </div>
       )}
 
@@ -435,13 +448,9 @@ const MyLicensesPage: React.FC = () => {
 };
 
 // Styles
-const h1Style: React.CSSProperties = { fontSize: '1.75rem', fontWeight: 700, color: '#0f172a', marginBottom: '0.5rem' };
-const connectBtnStyle: React.CSSProperties = {
-  padding: '0.6rem 1.4rem', background: '#3b82f6', color: '#fff',
-  border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 600, fontSize: '1rem',
-};
 const cardStyle: React.CSSProperties = {
-  border: '1px solid #e2e8f0', borderRadius: '10px', padding: '1rem 1.25rem', background: '#fff',
+  border: '1px solid #e2e8f0', borderRadius: '12px', padding: '1.25rem 1.35rem', background: '#fff',
+  boxShadow: '0 1px 2px rgba(15, 23, 42, 0.05)',
 };
 const statusBadgeStyle: React.CSSProperties = {
   padding: '0.2rem 0.6rem', borderRadius: '12px', fontSize: '0.8rem', fontWeight: 600,
