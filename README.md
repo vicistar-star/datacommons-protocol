@@ -331,6 +331,14 @@ IPFS_API_URL=
 IPFS_PROJECT_ID=
 IPFS_PROJECT_SECRET=
 ENCRYPTION_MASTER_KEY=
+KMS_PROVIDER=local            # "local" (dev) | "http" (external KMS/Vault)
+KMS_KEY_VERSION=1
+KMS_ENDPOINT=
+KMS_API_TOKEN=
+ANCHOR_HOME_DOMAIN=           # SEP-24 anchor domain (e.g. testanchor.stellar.org)
+ANCHOR_TRANSFER_SERVER_SEP24=
+ANCHOR_WEB_AUTH_ENDPOINT=
+ANCHOR_DEFAULT_ASSET_CODE=USDC
 ```
 
 **`frontend/.env`**
@@ -356,6 +364,11 @@ VITE_STABLECOIN_CONTRACT_ID=
 | `GET` | `/licenses/mine` | Buyer's active/expired licenses |
 | `POST` | `/query/:licenseId` | Wallet-authenticated metered query (`count`, `sample`, `filter`, or `aggregate`: `sum`/`avg`/`min`/`max`) |
 | `GET` | `/provenance/:datasetId` | Dataset-filtered provenance history (merges Soroban RPC events with persistent DB `provenance_events`) |
+| `GET` | `/anchor/info` | Discover configured SEP-24 anchor capabilities & supported assets |
+| `GET` | `/anchor/auth/challenge` | Request SEP-10 challenge XDR for wallet signing |
+| `POST` | `/anchor/auth/token` | Exchange signed SEP-10 challenge XDR for anchor JWT |
+| `POST` | `/anchor/withdraw/interactive` | Initiate SEP-24 interactive local-currency off-ramp (`X-Anchor-Token` + wallet auth) |
+| `GET` | `/anchor/transactions/:id` | Poll SEP-24 withdrawal status (`X-Anchor-Token`) |
 
 Full OpenAPI spec: `docs/api-spec.yaml` (generated as the backend stabilizes).
 

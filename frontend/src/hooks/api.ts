@@ -58,6 +58,7 @@ export interface DatasetDTO {
   max_queries: number | null;
   schema_preview: unknown;
   category: string | null;
+  active?: boolean;
   created_at: string;
   contributors: ContributorDTO[];
 }
@@ -75,8 +76,32 @@ export interface LicenseDTO {
   buyer_address: string;
   expires_at: string | null;
   queries_remaining: number | null;
+  payment_token?: string | null;
+  paid_amount?: string | null;
   revoked: boolean;
   live_status: string;
+}
+
+export interface WalletAuthHeaders {
+  'X-Stellar-Address': string;
+  'X-Stellar-Timestamp': string;
+  'X-Stellar-Signature': string;
+}
+
+export type QueryPayload =
+  | { type: 'count' }
+  | { type: 'sample'; n: number }
+  | { type: 'filter'; field: string; value: string }
+  | { type: 'aggregate'; field: string; op: 'sum' | 'avg' | 'min' | 'max' };
+
+export interface ProvenanceEventDTO {
+  topic: string;
+  data: unknown;
+  ledger: number;
+  timestamp: number;
+  contractId?: string;
+  txHash?: string;
+  source?: 'rpc' | 'db';
 }
 
 export interface QueryResult {
@@ -134,10 +159,11 @@ export async function registerDataset(
 export async function confirmDatasetRegistration(
   dbId: number,
   contractDatasetId: string,
+  authHeaders?: WalletAuthHeaders,
 ): Promise<void> {
   await apiFetch(`${API_URL}/datasets/${dbId}/confirm`, {
     method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders },
     body: JSON.stringify({ contract_dataset_id: contractDatasetId }),
   });
 }
@@ -178,8 +204,14 @@ export async function confirmPurchase(
   return res.json();
 }
 
-export async function fetchMyLicenses(walletAddress: string): Promise<LicenseDTO[]> {
-  const res = await apiFetch(`${API_URL}/licenses/mine?wallet=${encodeURIComponent(walletAddress)}`);
+export async function fetchMyLicenses(
+  walletAddress: string,
+  authHeaders?: WalletAuthHeaders,
+): Promise<LicenseDTO[]> {
+  const res = await apiFetch(
+    `${API_URL}/licenses/mine?wallet=${encodeURIComponent(walletAddress)}`,
+    authHeaders ? { headers: { ...authHeaders } } : undefined,
+  );
   const data = await res.json() as { licenses: LicenseDTO[] };
   return data.licenses;
 }
@@ -190,12 +222,78 @@ export async function fetchMyLicenses(walletAddress: string): Promise<LicenseDTO
 
 export async function submitQuery(
   licenseId: string,
-  query: { type: 'count' } | { type: 'sample'; n: number } | { type: 'filter'; field: string; value: string },
+  query: QueryPayload,
+  authHeaders?: WalletAuthHeaders,
 ): Promise<QueryResult> {
   const res = await apiFetch(`${API_URL}/query/${encodeURIComponent(licenseId)}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...authHeaders },
     body: JSON.stringify(query),
+  });
+  return res.json();
+}
+
+// ---------------------------------------------------------------------------
+// Provenance endpoint
+// ---------------------------------------------------------------------------
+
+export async function fetchProvenance(
+  datasetId: string | number,
+  startLedger?: number,
+): Promise<{ dataset_id: string; events: ProvenanceEventDTO[] }> {
+  const qs = startLedger ? `?startLedger=${encodeURIComponent(String(startLedger))}` : '';
+  const res = await apiFetch(`${API_URL}/provenance/${encodeURIComponent(String(datasetId))}${qs}`);
+  return res.json();
+}
+
+// ---------------------------------------------------------------------------
+// SEP-10 / SEP-24 Anchor endpoints
+// ---------------------------------------------------------------------------
+
+export async function fetchAnchorInfo(): Promise<Record<string, unknown>> {
+  const res = await apiFetch(`${API_URL}/anchor/info`);
+  return res.json();
+}
+
+export async function fetchSep10Challenge(
+  account: string,
+): Promise<{ transaction: string; network_passphrase?: string }> {
+  const res = await apiFetch(`${API_URL}/anchor/auth/challenge?account=${encodeURIComponent(account)}`);
+  return res.json();
+}
+
+export async function exchangeSep10Token(signedTransaction: string): Promise<{ token: string }> {
+  const res = await apiFetch(`${API_URL}/anchor/auth/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ transaction: signedTransaction }),
+  });
+  return res.json();
+}
+
+export async function initiateAnchorWithdraw(
+  anchorToken: string,
+  payload: { asset_code?: string; amount?: string; lang?: string },
+  authHeaders?: WalletAuthHeaders,
+): Promise<{ type: string; url: string; id: string }> {
+  const res = await apiFetch(`${API_URL}/anchor/withdraw/interactive`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Anchor-Token': anchorToken,
+      ...authHeaders,
+    },
+    body: JSON.stringify(payload),
+  });
+  return res.json();
+}
+
+export async function fetchAnchorTransaction(
+  anchorToken: string,
+  id: string,
+): Promise<Record<string, unknown>> {
+  const res = await apiFetch(`${API_URL}/anchor/transactions/${encodeURIComponent(id)}`, {
+    headers: { 'X-Anchor-Token': anchorToken },
   });
   return res.json();
 }
