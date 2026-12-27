@@ -27,9 +27,11 @@ DOCS_DIR="$(cd "$(dirname "$0")/.." && pwd)/docs"
 if [[ "$NETWORK" == "mainnet" ]]; then
   NETWORK_FLAG="--network mainnet"
   DEPLOY_DOC="$DOCS_DIR/mainnet-deployment.md"
+  NETWORK_LABEL="Mainnet"
 else
   NETWORK_FLAG="--network testnet"
   DEPLOY_DOC="$DOCS_DIR/testnet-deployment.md"
+  NETWORK_LABEL="Testnet"
 fi
 
 echo "==> Building contracts..."
@@ -76,12 +78,33 @@ else
     --registry_addr "$REGISTRY_ID" \
     --backend_addr "$BACKEND_ADDRESS"
   echo "    LicenseToken initialized (admin=$ADMIN_ADDRESS)."
+
+  STABLECOIN_CONTRACT_ID="${STABLECOIN_CONTRACT_ID:-}"
+  if [[ -n "$STABLECOIN_CONTRACT_ID" ]]; then
+    echo ""
+    echo "==> Allowlisting payment token on LicenseToken..."
+    stellar contract invoke \
+      --id "$LICENSE_ID" \
+      --source "$IDENTITY" \
+      $NETWORK_FLAG \
+      -- add_payment_token \
+      --token "$STABLECOIN_CONTRACT_ID"
+    echo "    Allowed payment token: $STABLECOIN_CONTRACT_ID"
+  else
+    echo "    NOTE: STABLECOIN_CONTRACT_ID not set — skipping add_payment_token."
+    echo "    Run manually: stellar contract invoke --id $LICENSE_ID --source $IDENTITY $NETWORK_FLAG -- add_payment_token --token <STABLECOIN_CONTRACT_ID>"
+  fi
 fi
 
 echo ""
 DEPLOY_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+STABLECOIN_SNIPPET=""
+if [[ -n "${STABLECOIN_CONTRACT_ID:-}" ]]; then
+  STABLECOIN_SNIPPET="STABLECOIN_CONTRACT_ID=$STABLECOIN_CONTRACT_ID"
+fi
+
 cat > "$DEPLOY_DOC" <<EOF
-# Testnet Deployment — DataCommons Protocol
+# $NETWORK_LABEL Deployment — DataCommons Protocol
 
 Deployed: $DEPLOY_DATE  
 Network: $NETWORK  
@@ -101,12 +124,14 @@ Paste these into \`backend/.env\` and \`frontend/.env\`:
 \`\`\`
 DATASET_REGISTRY_CONTRACT_ID=$REGISTRY_ID
 LICENSE_TOKEN_CONTRACT_ID=$LICENSE_ID
+${STABLECOIN_SNIPPET}
 \`\`\`
 
 ## Notes
 
 - \`RevenueSplit\` is a library crate, not a deployed contract.
-- Run \`scripts/seed_testnet_data.ts\` after deployment to populate example datasets.
+- \`LicenseToken.purchase()\` requires an allowlisted payment token (set via \`add_payment_token\`).
+- Run \`scripts/seed_testnet_data.ts\` after deployment to populate example datasets (testnet only).
 - Re-run this script to redeploy (new contract IDs will be generated; update .env files accordingly).
 EOF
 
@@ -114,6 +139,6 @@ echo "==> Deployment complete. Contract IDs written to $DEPLOY_DOC"
 echo ""
 echo "Next steps:"
 echo "  1. Copy contract IDs from $DEPLOY_DOC into backend/.env and frontend/.env."
-echo "  2. Set STABLECOIN_CONTRACT_ID (USDC) in backend/.env and frontend/.env."
+echo "  2. If not already done, set STABLECOIN_CONTRACT_ID and run add_payment_token on LicenseToken."
 echo "  3. Run: cd backend && npm run migrate"
-echo "  4. Run: npx tsx scripts/seed_testnet_data.ts"
+echo "  4. (Testnet only) Run: npx tsx scripts/seed_testnet_data.ts"
