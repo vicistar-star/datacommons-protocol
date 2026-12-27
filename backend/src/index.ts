@@ -4,6 +4,7 @@ import pool from './db/pool';
 import datasetsRouter, { provenanceRouter } from './api/datasets';
 import licensesRouter from './api/licenses';
 import queryRouter from './api/query';
+import anchorRouter from './api/anchor';
 
 const app = express();
 const port = Number(process.env.PORT || 4000);
@@ -31,7 +32,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
   res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PATCH,OPTIONS');
   res.setHeader(
     'Access-Control-Allow-Headers',
-    'Content-Type,Authorization,X-Stellar-Address,X-Stellar-Timestamp,X-Stellar-Signature',
+    'Content-Type,Authorization,X-Stellar-Address,X-Stellar-Timestamp,X-Stellar-Signature,X-Anchor-Token',
   );
   if (req.method === 'OPTIONS') {
     res.status(204).end();
@@ -82,6 +83,7 @@ app.use('/datasets', datasetsRouter);
 app.use('/licenses', licensesRouter);
 app.use('/query', queryRouter);
 app.use('/provenance', provenanceRouter);
+app.use('/anchor', anchorRouter);
 
 // Global error handler
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
