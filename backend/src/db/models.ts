@@ -16,6 +16,7 @@ export interface DatasetRow {
   max_queries: number | null;
   schema_preview: unknown | null;
   category: string | null;
+  active?: boolean;
   created_at: Date;
 }
 
@@ -34,7 +35,21 @@ export interface LicenseRow {
   buyer_address: string;
   expires_at: Date | null;
   queries_remaining: number | null;
+  payment_token?: string | null;
+  paid_amount?: string | null;
   revoked: boolean;
   last_synced_at: Date;
+  created_at: Date;
+}
+
+export interface ProvenanceEventRow {
+  id: number;
+  dataset_id: string;
+  license_id: string | null;
+  topic: string;
+  actor_address: string | null;
+  tx_hash: string | null;
+  ledger: number | null;
+  payload: unknown;
   created_at: Date;
 }

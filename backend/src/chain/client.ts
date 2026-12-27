@@ -88,6 +88,8 @@ export interface LicenseRecord {
   buyer: string;
   expires_at: bigint | null;
   queries_remaining: number | null;
+  payment_token?: string;
+  paid_amount?: bigint;
   revoked: boolean;
 }
 
@@ -98,6 +100,9 @@ export interface ProvenanceEvent {
   data: unknown;
   ledger: number;
   timestamp: number;
+  contractId?: string;
+  txHash?: string;
+  source?: 'rpc' | 'db';
 }
 
 // ---------------------------------------------------------------------------
@@ -226,6 +231,29 @@ function decodeDatasetInfo(val: xdr.ScVal): DatasetInfo {
       max_queries: terms['max_queries'] != null ? Number(terms['max_queries']) : null,
     },
   };
+}
+
+function decodeLicenseRecord(val: xdr.ScVal): LicenseRecord {
+  const native = scValToNative(val) as Record<string, unknown>;
+  return {
+    license_id: BigInt(String(native['license_id'])),
+    dataset_id: BigInt(String(native['dataset_id'])),
+    buyer: String(native['buyer']),
+    expires_at: native['expires_at'] != null ? BigInt(String(native['expires_at'])) : null,
+    queries_remaining: native['queries_remaining'] != null ? Number(native['queries_remaining']) : null,
+    payment_token: native['payment_token'] != null ? String(native['payment_token']) : undefined,
+    paid_amount: native['paid_amount'] != null ? BigInt(String(native['paid_amount'])) : undefined,
+    revoked: Boolean(native['revoked']),
+  };
+}
+
+export async function getLicense(licenseId: bigint): Promise<LicenseRecord> {
+  const val = await simulateRead(
+    licenseContractId(),
+    'get_license',
+    [nativeToScVal(licenseId, { type: 'u64' })],
+  );
+  return decodeLicenseRecord(val);
 }
 
 export async function getDataset(datasetId: bigint): Promise<DatasetInfo> {
@@ -403,34 +431,96 @@ export async function buildRevokeTx(params: {
 // ---------------------------------------------------------------------------
 
 /**
- * Fetch the on-chain event history for a dataset (register, purchase, query,
- * revoke events) from the Soroban RPC node.
+ * Helper to determine whether a decoded Soroban event payload references
+ * the requested dataset id (handles tuple/array payloads emitted by
+ * DatasetRegistry and LicenseToken).
  */
-export async function getProvenanceEvents(datasetId: bigint): Promise<ProvenanceEvent[]> {
+function eventMatchesDataset(topic: string, data: unknown, datasetId: bigint): boolean {
+  const target = datasetId.toString();
+  if (Array.isArray(data)) {
+    // REGISTRY/Register, Status, MetaUpd emit (dataset_id, ...)
+    if (topic.startsWith('REGISTRY/') && data.length > 0 && String(data[0]) === target) {
+      return true;
+    }
+    // LICENSE/Purchase emits (license_id, dataset_id, buyer, ...)
+    if (topic === 'LICENSE/Purchase' && data.length > 1 && String(data[1]) === target) {
+      return true;
+    }
+    return false;
+  }
+  if (typeof data === 'object' && data !== null) {
+    const obj = data as Record<string, unknown>;
+    if (obj['dataset_id'] !== undefined && String(obj['dataset_id']) === target) {
+      return true;
+    }
+    if (topic.startsWith('REGISTRY/') && obj['id'] !== undefined && String(obj['id']) === target) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Fetch the on-chain event history for a dataset (register, purchase, status,
+ * metadata update) from the Soroban RPC node within its ledger retention window.
+ */
+export async function getProvenanceEvents(
+  datasetId: bigint,
+  options?: { startLedger?: number; limit?: number },
+): Promise<ProvenanceEvent[]> {
   const server = makeServer();
-  // Request events from ledger 0 to latest (paginated by Soroban RPC).
-  const response = await server.getEvents({
-    startLedger: 1,
-    filters: [
-      {
-        contractIds: [registryContractId(), licenseContractId()],
-      },
-    ],
-  });
+  let startLedger = options?.startLedger;
+  if (!startLedger || startLedger < 1) {
+    try {
+      const latest = await server.getLatestLedger();
+      // Stay safely inside typical Soroban RPC ~7-day retention (~120k ledgers)
+      startLedger = Math.max(1, latest.sequence - 100_000);
+    } catch {
+      startLedger = 1;
+    }
+  }
+
+  let response;
+  try {
+    response = await server.getEvents({
+      startLedger,
+      filters: [
+        {
+          contractIds: [registryContractId(), licenseContractId()],
+        },
+      ],
+      limit: options?.limit ?? 200,
+    });
+  } catch {
+    return [];
+  }
 
   const events: ProvenanceEvent[] = [];
   for (const ev of response.events) {
     try {
       const topicNative = ev.topic.map((t) => scValToNative(t));
+      const topic = topicNative.join('/');
       const dataNative = scValToNative(ev.value);
 
-      // Filter for this dataset by checking data contains the dataset_id.
-      // Simple heuristic: keep all events for now (full provenance log).
+      if (!eventMatchesDataset(topic, dataNative, datasetId)) {
+        continue;
+      }
+
+      const evMeta = ev as unknown as {
+        contractId?: { toString: () => string } | string;
+        txHash?: string;
+        ledgerClosedAt?: string;
+      };
+      const ts = evMeta.ledgerClosedAt ? Math.floor(Date.parse(evMeta.ledgerClosedAt) / 1000) : 0;
+
       events.push({
-        topic: topicNative.join('/'),
+        topic,
         data: dataNative,
         ledger: ev.ledger,
-        timestamp: 0, // ledger close time not in all SDK versions
+        timestamp: Number.isFinite(ts) ? ts : 0,
+        contractId: evMeta.contractId ? String(evMeta.contractId) : undefined,
+        txHash: evMeta.txHash,
+        source: 'rpc',
       });
     } catch {
       // Skip unparseable events.

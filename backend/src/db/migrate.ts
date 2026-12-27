@@ -39,8 +39,13 @@ export async function migrate(): Promise<void> {
         schema_preview   JSONB,
         -- categorisation tag (health | agri | climate | …)
         category         TEXT,
+        -- whether the dataset accepts new license purchases
+        active           BOOLEAN NOT NULL DEFAULT TRUE,
         created_at       TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
+    `);
+    await client.query(`
+      ALTER TABLE datasets ADD COLUMN IF NOT EXISTS active BOOLEAN NOT NULL DEFAULT TRUE
     `);
 
     // -----------------------------------------------------------------------
@@ -76,11 +81,19 @@ export async function migrate(): Promise<void> {
         -- mirrors LicenseRecord fields from the contract
         expires_at           TIMESTAMPTZ,
         queries_remaining    INT,
+        payment_token        TEXT,
+        paid_amount          BIGINT,
         revoked              BOOLEAN NOT NULL DEFAULT FALSE,
         -- when we last synced from chain
         last_synced_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
       )
+    `);
+    await client.query(`
+      ALTER TABLE licenses ADD COLUMN IF NOT EXISTS payment_token TEXT
+    `);
+    await client.query(`
+      ALTER TABLE licenses ADD COLUMN IF NOT EXISTS paid_amount BIGINT
     `);
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_licenses_buyer
@@ -89,6 +102,27 @@ export async function migrate(): Promise<void> {
     await client.query(`
       CREATE INDEX IF NOT EXISTS idx_licenses_dataset
         ON licenses(dataset_id)
+    `);
+
+    // -----------------------------------------------------------------------
+    // provenance_events (persistent audit log surviving RPC retention window)
+    // -----------------------------------------------------------------------
+    await client.query(`
+      CREATE TABLE IF NOT EXISTS provenance_events (
+        id                   SERIAL PRIMARY KEY,
+        dataset_id           BIGINT NOT NULL,
+        license_id           BIGINT,
+        topic                TEXT   NOT NULL,
+        actor_address        TEXT,
+        tx_hash              TEXT,
+        ledger               INT,
+        payload              JSONB  NOT NULL DEFAULT '{}'::jsonb,
+        created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )
+    `);
+    await client.query(`
+      CREATE INDEX IF NOT EXISTS idx_provenance_dataset
+        ON provenance_events(dataset_id, created_at DESC)
     `);
 
     await client.query('COMMIT');
