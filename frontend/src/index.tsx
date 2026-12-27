@@ -8,21 +8,30 @@ import MarketplacePage from './pages/MarketplacePage';
 import DatasetDetailPage from './pages/DatasetDetailPage';
 import MyLicensesPage from './pages/MyLicensesPage';
 import RegisterDatasetPage from './pages/RegisterDatasetPage';
+import './styles.css';
 
 const App: React.FC = () => {
   return (
     <ErrorBoundary>
       <WalletProvider>
         <BrowserRouter>
-          <NavBar />
-          <main style={{ maxWidth: '1200px', margin: '0 auto', padding: '1.5rem 1rem' }}>
-            <Routes>
-              <Route path="/" element={<MarketplacePage />} />
-              <Route path="/dataset/:id" element={<DatasetDetailPage />} />
-              <Route path="/licenses" element={<MyLicensesPage />} />
-              <Route path="/register" element={<RegisterDatasetPage />} />
-            </Routes>
-          </main>
+          <div className="app-shell">
+            <NavBar />
+            <main className="app-main">
+              <Routes>
+                <Route path="/" element={<MarketplacePage />} />
+                <Route path="/dataset/:id" element={<DatasetDetailPage />} />
+                <Route path="/licenses" element={<MyLicensesPage />} />
+                <Route path="/register" element={<RegisterDatasetPage />} />
+              </Routes>
+            </main>
+            <footer className="app-footer">
+              <div className="app-footer-inner">
+                <span>DataCommons Protocol · Built on Stellar / Soroban</span>
+                <span>Atomic revenue splits · On-chain consent provenance · SEP-24 off-ramps</span>
+              </div>
+            </footer>
+          </div>
         </BrowserRouter>
       </WalletProvider>
     </ErrorBoundary>

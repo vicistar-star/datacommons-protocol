@@ -12,7 +12,14 @@
 
 import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { fetchDataset, DatasetDTO, buildPurchaseTx, confirmPurchase } from '../hooks/api';
+import {
+  fetchDataset,
+  fetchProvenance,
+  DatasetDTO,
+  ProvenanceEventDTO,
+  buildPurchaseTx,
+  confirmPurchase,
+} from '../hooks/api';
 import { useWallet } from '../wallet/WalletContext';
 
 function formatPrice(price: string): string {
@@ -41,6 +48,8 @@ const DatasetDetailPage: React.FC = () => {
   const [dataset, setDataset] = useState<DatasetDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [provenance, setProvenance] = useState<ProvenanceEventDTO[]>([]);
+  const [provenanceLoading, setProvenanceLoading] = useState(false);
 
   const [purchaseState, setPurchaseState] = useState<PurchaseState>('idle');
   const [purchaseError, setPurchaseError] = useState<string | null>(null);
@@ -50,7 +59,16 @@ const DatasetDetailPage: React.FC = () => {
     if (!id) return;
     setLoading(true);
     fetchDataset(id)
-      .then(setDataset)
+      .then((ds) => {
+        setDataset(ds);
+        if (ds.contract_dataset_id) {
+          setProvenanceLoading(true);
+          fetchProvenance(ds.contract_dataset_id)
+            .then((res) => setProvenance(res.events))
+            .catch(() => setProvenance([]))
+            .finally(() => setProvenanceLoading(false));
+        }
+      })
       .catch((e) => setFetchError((e as Error).message))
       .finally(() => setLoading(false));
   }, [id]);
@@ -94,114 +112,153 @@ const DatasetDetailPage: React.FC = () => {
   const bpSum = dataset.contributors.reduce((s, c) => s + c.basis_points, 0);
 
   return (
-    <div style={{ maxWidth: '820px' }}>
-      <div style={{ marginBottom: '0.75rem' }}>
-        <Link to="/" style={{ color: '#3b82f6', textDecoration: 'none', fontSize: '0.9rem' }}>← Marketplace</Link>
+    <div style={{ maxWidth: '880px', margin: '0 auto' }}>
+      <Link to="/" className="back-link">← Marketplace</Link>
+
+      <div className="surface-card">
+        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', marginBottom: '0.5rem', flexWrap: 'wrap' }}>
+          {dataset.category && <span className={`badge badge-${dataset.category === 'health' || dataset.category === 'agri' || dataset.category === 'climate' ? dataset.category : 'default'}`}>{dataset.category}</span>}
+          {dataset.active === false && (
+            <span className="badge" style={{ background: '#fee2e2', color: '#b91c1c' }}>Paused</span>
+          )}
+        </div>
+
+        <h1 className="page-title">{dataset.title}</h1>
+        <p className="page-subtitle" style={{ marginTop: '0.4rem' }}>
+          {dataset.description || 'No description provided.'}
+        </p>
       </div>
 
-      <h1 style={h1Style}>{dataset.title}</h1>
-      {dataset.category && <span style={badgeStyle}>{dataset.category}</span>}
-
-      <p style={{ color: '#475569', margin: '0.75rem 0 1.25rem', lineHeight: 1.6 }}>
-        {dataset.description || 'No description provided.'}
-      </p>
-
       {/* Metadata grid */}
-      <div style={gridStyle}>
+      <div className="stat-grid">
         <InfoCard label="Price" value={formatPrice(dataset.price)} />
-        <InfoCard label="Access" value={accessDescription(dataset)} />
+        <InfoCard label="Access Terms" value={accessDescription(dataset)} />
         <InfoCard label="Owner" value={<MonoSpan>{dataset.owner_address}</MonoSpan>} />
         <InfoCard
           label="Consent hash"
           value={
-            <span title={dataset.consent_hash} style={{ fontFamily: 'monospace', fontSize: '0.85rem', color: '#64748b' }}>
-              {dataset.consent_hash.slice(0, 16)}…
-              <span style={{ marginLeft: '0.5rem', color: '#22c55e', fontSize: '0.8rem' }}>✓ on-chain</span>
+            <span title={dataset.consent_hash} style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
+              {dataset.consent_hash.slice(0, 14)}…
+              <span style={{ marginLeft: '0.45rem', color: 'var(--success)', fontWeight: 700, fontSize: '0.78rem' }}>✓ on-chain</span>
             </span>
           }
         />
       </div>
 
       {/* Contributors */}
-      <section style={{ marginTop: '1.5rem' }}>
-        <h2 style={h2Style}>Contributors ({dataset.contributors.length})</h2>
-        <p style={{ fontSize: '0.85rem', color: '#64748b', marginBottom: '0.5rem' }}>
-          Revenue splits sum: {(bpSum / 100).toFixed(2)}%
+      <section className="surface-card">
+        <h2>Contributors ({dataset.contributors.length})</h2>
+        <p className="field-hint" style={{ margin: '0 0 0.85rem' }}>
+          Atomic revenue split total: <strong>{(bpSum / 100).toFixed(2)}%</strong>
         </p>
-        <div style={contribListStyle}>
+        <div className="contrib-list">
           {dataset.contributors.map((c, i) => (
-            <div key={i} style={contribRowStyle}>
-              <span style={{ fontFamily: 'monospace', fontSize: '0.85rem', flex: 1, wordBreak: 'break-all' }}>
+            <div key={i} className="contrib-row">
+              <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: '0.82rem', flex: 1, wordBreak: 'break-all' }}>
                 {c.address}
               </span>
-              {c.label && <span style={{ color: '#64748b', fontSize: '0.85rem', marginRight: '0.5rem' }}>{c.label}</span>}
-              <span style={bpStyle}>{(c.basis_points / 100).toFixed(2)}%</span>
+              {c.label && <span className="badge badge-default">{c.label}</span>}
+              <div className="contrib-bar-wrap" aria-hidden="true">
+                <div className="contrib-bar-fill" style={{ width: `${Math.min(100, c.basis_points / 100)}%` }} />
+              </div>
+              <span style={{ fontWeight: 700, fontSize: '0.86rem', minWidth: '58px', textAlign: 'right' }}>
+                {(c.basis_points / 100).toFixed(2)}%
+              </span>
             </div>
           ))}
         </div>
       </section>
 
       {/* Purchase panel */}
-      <section style={purchasePanelStyle}>
-        <h2 style={h2Style}>Purchase License</h2>
+      <section className="surface-card" style={{ background: 'linear-gradient(135deg, #ffffff 0%, #f8fafc 100%)' }}>
+        <h2>Purchase License</h2>
 
         {!dataset.contract_dataset_id && (
-          <p style={{ color: '#f59e0b', fontSize: '0.9rem' }}>
-            ⚠ This dataset has not been confirmed on-chain yet. Purchase is unavailable.
-          </p>
+          <div className="alert alert-warning" style={{ marginBottom: 0 }}>
+            This dataset has not been confirmed on-chain yet. Purchase is unavailable.
+          </div>
         )}
 
-        {dataset.contract_dataset_id && purchaseState === 'idle' && (
+        {dataset.contract_dataset_id && dataset.active === false && (
+          <div className="alert alert-error" style={{ marginBottom: 0 }}>
+            This dataset has been paused by its owner. New license purchases are disabled.
+          </div>
+        )}
+
+        {dataset.contract_dataset_id && dataset.active !== false && purchaseState === 'idle' && (
           <>
-            <p style={{ color: '#475569', fontSize: '0.9rem', marginBottom: '1rem' }}>
-              Purchasing grants you {accessDescription(dataset)}.
-              Payment is split automatically on-chain across all contributors.
+            <p className="field-hint" style={{ margin: '0 0 1rem', fontSize: '0.9rem' }}>
+              Purchasing grants {accessDescription(dataset)}. Payment splits atomically across all contributors on Stellar.
             </p>
-            {!address && (
-              <p style={{ color: '#64748b', fontSize: '0.85rem', marginBottom: '0.75rem' }}>
-                Connect your wallet to purchase.
-              </p>
-            )}
-            <button
-              onClick={handlePurchase}
-              style={buyBtnStyle}
-            >
+            <button onClick={handlePurchase} className="btn btn-primary" style={{ padding: '0.7rem 1.5rem', fontSize: '0.98rem' }}>
               {address ? `Buy for ${formatPrice(dataset.price)}` : 'Connect Wallet to Buy'}
             </button>
           </>
         )}
 
         {(purchaseState === 'building' || purchaseState === 'signing' || purchaseState === 'confirming') && (
-          <p style={{ color: '#3b82f6' }}>
-            {purchaseState === 'building' && '⏳ Building transaction…'}
-            {purchaseState === 'signing' && '✍ Waiting for wallet signature…'}
-            {purchaseState === 'confirming' && '⏳ Confirming on-chain…'}
-          </p>
+          <div className="alert alert-info" style={{ marginBottom: 0 }}>
+            {purchaseState === 'building' && 'Building transaction…'}
+            {purchaseState === 'signing' && 'Waiting for wallet signature…'}
+            {purchaseState === 'confirming' && 'Confirming on-chain…'}
+          </div>
         )}
 
         {purchaseState === 'done' && (
-          <div style={{ padding: '1rem', background: '#f0fdf4', borderRadius: '8px', border: '1px solid #bbf7d0' }}>
-            <p style={{ color: '#15803d', fontWeight: 600, marginBottom: '0.25rem' }}>
-              ✅ License purchased successfully!
-            </p>
+          <div className="alert alert-success" style={{ marginBottom: 0 }}>
+            <div style={{ fontWeight: 700, marginBottom: '0.25rem' }}>License purchased successfully!</div>
             {licenseId && (
-              <p style={{ fontSize: '0.85rem', color: '#475569' }}>
+              <div style={{ fontSize: '0.86rem', marginBottom: '0.4rem' }}>
                 License ID: <code>{licenseId}</code>
-              </p>
+              </div>
             )}
-            <Link to="/licenses" style={{ color: '#3b82f6', fontSize: '0.9rem' }}>
+            <Link to="/licenses" style={{ color: 'var(--primary)', fontWeight: 600 }}>
               View in My Licenses →
             </Link>
           </div>
         )}
 
         {purchaseState === 'error' && purchaseError && (
-          <div style={{ padding: '1rem', background: '#fef2f2', borderRadius: '8px', border: '1px solid #fecaca' }}>
-            <p style={{ color: '#dc2626', fontWeight: 600, marginBottom: '0.25rem' }}>Purchase failed</p>
-            <p style={{ fontSize: '0.85rem', color: '#475569' }}>{purchaseError}</p>
-            <button onClick={() => { setPurchaseState('idle'); setPurchaseError(null); }} style={{ ...buyBtnStyle, marginTop: '0.5rem', background: '#6b7280' }}>
+          <div className="alert alert-error" style={{ marginBottom: 0 }}>
+            <div style={{ fontWeight: 700, marginBottom: '0.25rem' }}>Purchase failed</div>
+            <div style={{ fontSize: '0.86rem', marginBottom: '0.6rem' }}>{purchaseError}</div>
+            <button onClick={() => { setPurchaseState('idle'); setPurchaseError(null); }} className="btn btn-secondary">
               Try again
             </button>
+          </div>
+        )}
+      </section>
+
+      {/* Provenance & Audit Trail */}
+      <section className="surface-card">
+        <h2>Provenance &amp; Audit Trail</h2>
+        {!dataset.contract_dataset_id && (
+          <p className="field-hint" style={{ margin: 0 }}>
+            Available once the dataset is confirmed on-chain.
+          </p>
+        )}
+        {dataset.contract_dataset_id && provenanceLoading && (
+          <p className="field-hint" style={{ margin: 0 }}>Loading provenance events…</p>
+        )}
+        {dataset.contract_dataset_id && !provenanceLoading && provenance.length === 0 && (
+          <p className="field-hint" style={{ margin: 0 }}>
+            No provenance events recorded yet.
+          </p>
+        )}
+        {provenance.length > 0 && (
+          <div className="timeline">
+            {provenance.map((ev, idx) => (
+              <div key={`${ev.topic}-${ev.ledger}-${idx}`} className="timeline-row">
+                <span style={{ fontWeight: 700, fontSize: '0.86rem', color: 'var(--text)' }}>{ev.topic}</span>
+                <span className={`source-pill ${ev.source === 'rpc' ? 'source-rpc' : 'source-db'}`}>
+                  {ev.source ?? 'chain'}
+                </span>
+                <span style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginLeft: 'auto' }}>
+                  {ev.ledger > 0 ? `Ledger ${ev.ledger}` : ''}
+                  {ev.timestamp > 0 ? ` · ${new Date(ev.timestamp * 1000).toLocaleString()}` : ''}
+                </span>
+              </div>
+            ))}
           </div>
         )}
       </section>
@@ -212,67 +269,14 @@ const DatasetDetailPage: React.FC = () => {
 // Sub-components
 
 const InfoCard: React.FC<{ label: string; value: React.ReactNode }> = ({ label, value }) => (
-  <div style={infoCardStyle}>
-    <div style={{ fontSize: '0.75rem', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '0.05em', marginBottom: '0.25rem' }}>{label}</div>
-    <div style={{ fontSize: '0.95rem', color: '#1e293b' }}>{value}</div>
+  <div className="stat-card">
+    <div className="stat-label">{label}</div>
+    <div className="stat-value">{value}</div>
   </div>
 );
 
 const MonoSpan: React.FC<{ children: React.ReactNode }> = ({ children }) => (
-  <span style={{ fontFamily: 'monospace', fontSize: '0.85rem', wordBreak: 'break-all' }}>{children}</span>
+  <span style={{ fontFamily: 'JetBrains Mono, monospace', fontSize: '0.8rem', wordBreak: 'break-all' }}>{children}</span>
 );
-
-// Styles
-const h1Style: React.CSSProperties = { fontSize: '1.75rem', fontWeight: 700, color: '#0f172a', marginBottom: '0.25rem' };
-const h2Style: React.CSSProperties = { fontSize: '1.15rem', fontWeight: 600, color: '#1e293b', marginBottom: '0.5rem' };
-const badgeStyle: React.CSSProperties = {
-  display: 'inline-block',
-  background: '#dbeafe', color: '#1d4ed8',
-  fontSize: '0.75rem', padding: '0.15rem 0.5rem', borderRadius: '4px',
-};
-const gridStyle: React.CSSProperties = {
-  display: 'grid',
-  gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
-  gap: '0.75rem',
-};
-const infoCardStyle: React.CSSProperties = {
-  background: '#f8fafc',
-  border: '1px solid #e2e8f0',
-  borderRadius: '8px',
-  padding: '0.75rem 1rem',
-};
-const contribListStyle: React.CSSProperties = {
-  border: '1px solid #e2e8f0',
-  borderRadius: '8px',
-  overflow: 'hidden',
-};
-const contribRowStyle: React.CSSProperties = {
-  display: 'flex',
-  alignItems: 'center',
-  padding: '0.5rem 0.75rem',
-  borderBottom: '1px solid #f1f5f9',
-  gap: '0.5rem',
-};
-const bpStyle: React.CSSProperties = {
-  background: '#e0f2fe', color: '#0369a1',
-  padding: '0.1rem 0.4rem', borderRadius: '4px', fontSize: '0.8rem', whiteSpace: 'nowrap',
-};
-const purchasePanelStyle: React.CSSProperties = {
-  marginTop: '2rem',
-  padding: '1.25rem',
-  border: '1px solid #e2e8f0',
-  borderRadius: '10px',
-  background: '#f8fafc',
-};
-const buyBtnStyle: React.CSSProperties = {
-  padding: '0.6rem 1.4rem',
-  background: '#3b82f6',
-  color: '#fff',
-  border: 'none',
-  borderRadius: '8px',
-  cursor: 'pointer',
-  fontWeight: 600,
-  fontSize: '1rem',
-};
 
 export default DatasetDetailPage;

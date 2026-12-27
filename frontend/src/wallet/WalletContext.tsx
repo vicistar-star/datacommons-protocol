@@ -23,6 +23,7 @@ import { StellarWalletsKit, Networks } from '@creit.tech/stellar-wallets-kit';
 import { FreighterModule, FREIGHTER_ID } from '@creit.tech/stellar-wallets-kit/modules/freighter';
 import { AlbedoModule } from '@creit.tech/stellar-wallets-kit/modules/albedo';
 import { LobstrModule } from '@creit.tech/stellar-wallets-kit/modules/lobstr';
+import type { WalletAuthHeaders } from '../hooks/api';
 
 // ---------------------------------------------------------------------------
 // Kit initialisation (once, at module load time)
@@ -48,6 +49,7 @@ export interface WalletContextValue {
   connect: () => Promise<void>;
   disconnect: () => void;
   signTransaction: (xdr: string) => Promise<string>;
+  buildAuthHeaders: (method: string, fullPath: string) => Promise<WalletAuthHeaders>;
 }
 
 // ---------------------------------------------------------------------------
@@ -60,6 +62,11 @@ const WalletContext = createContext<WalletContextValue>({
   connect: async () => {},
   disconnect: () => {},
   signTransaction: async () => '',
+  buildAuthHeaders: async () => ({
+    'X-Stellar-Address': '',
+    'X-Stellar-Timestamp': '',
+    'X-Stellar-Signature': '',
+  }),
 });
 
 const STORAGE_KEY = 'datacommons_wallet_address';
@@ -121,8 +128,20 @@ export const WalletProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return signedTxXdr;
   }, [address]);
 
+  const buildAuthHeaders = useCallback(async (method: string, fullPath: string): Promise<WalletAuthHeaders> => {
+    if (!address) throw new Error('Wallet not connected');
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const payload = `datacommons:${method.toUpperCase()}:${fullPath}:${timestamp}`;
+    const { signedMessage } = await StellarWalletsKit.signMessage(payload, { address });
+    return {
+      'X-Stellar-Address': address,
+      'X-Stellar-Timestamp': timestamp,
+      'X-Stellar-Signature': signedMessage,
+    };
+  }, [address]);
+
   return (
-    <WalletContext.Provider value={{ address, connecting, connect, disconnect, signTransaction }}>
+    <WalletContext.Provider value={{ address, connecting, connect, disconnect, signTransaction, buildAuthHeaders }}>
       {children}
     </WalletContext.Provider>
   );

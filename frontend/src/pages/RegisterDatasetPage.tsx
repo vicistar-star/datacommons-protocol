@@ -202,36 +202,37 @@ const RegisterDatasetPage: React.FC = () => {
   // -----------------------------------------------------------------------
 
   return (
-    <div style={{ maxWidth: '720px' }}>
-      <h1 style={h1Style}>Register a Dataset</h1>
-      <p style={{ color: '#64748b', marginBottom: '1.5rem', lineHeight: 1.6 }}>
-        Register your dataset on-chain. The raw files stay off-chain (encrypted in IPFS/Arweave).
-        Only the consent hash, contributor splits, price, and access terms are recorded on Stellar.
-      </p>
+    <div style={{ maxWidth: '820px', margin: '0 auto' }}>
+      <div className="page-header">
+        <Link to="/" className="back-link">← Marketplace</Link>
+        <h1 className="page-title">Register a Dataset</h1>
+        <p className="page-subtitle">
+          Raw dataset files stay encrypted off-chain (IPFS / Arweave with envelope KMS).
+          Only your consent hash, contributor splits, price, and access terms are recorded on Stellar.
+        </p>
+      </div>
 
       {step === 'done' && (
-        <div style={successBoxStyle}>
-          <p style={{ fontWeight: 600, color: '#15803d', marginBottom: '0.25rem' }}>
-            ✅ Dataset registered successfully!
-          </p>
-          <p style={{ fontSize: '0.85rem', color: '#475569' }}>
-            Off-chain record ID: #{resultId}. The on-chain registration transaction has been submitted.
-          </p>
-          <Link to="/" style={{ color: '#3b82f6', fontSize: '0.9rem' }}>Browse Marketplace →</Link>
+        <div className="alert alert-success">
+          <div style={{ fontWeight: 700, marginBottom: '0.25rem' }}>Dataset registered successfully!</div>
+          <div style={{ fontSize: '0.86rem', marginBottom: '0.4rem' }}>
+            Off-chain record ID: <code>#{resultId}</code>. Your on-chain registration transaction has been submitted.
+          </div>
+          <Link to="/" style={{ color: 'var(--primary)', fontWeight: 600 }}>Browse Marketplace →</Link>
         </div>
       )}
 
       {(step === 'signing' || step === 'confirming') && (
-        <p style={{ color: '#3b82f6', marginBottom: '1rem' }}>
-          {step === 'signing' ? '✍ Waiting for wallet signature…' : '⏳ Submitting on-chain…'}
-        </p>
+        <div className="alert alert-info">
+          {step === 'signing' ? 'Waiting for wallet signature…' : 'Submitting registration on-chain…'}
+        </div>
       )}
 
       {step === 'error' && formError && (
-        <div style={errorBoxStyle}>
-          <p style={{ fontWeight: 600, color: '#dc2626', marginBottom: '0.25rem' }}>Registration failed</p>
-          <p style={{ fontSize: '0.85rem' }}>{formError}</p>
-          <button onClick={() => { setStep('form'); setFormError(null); }} style={resetBtnStyle}>
+        <div className="alert alert-error">
+          <div style={{ fontWeight: 700, marginBottom: '0.25rem' }}>Registration failed</div>
+          <div style={{ fontSize: '0.86rem', marginBottom: '0.6rem' }}>{formError}</div>
+          <button onClick={() => { setStep('form'); setFormError(null); }} className="btn btn-secondary">
             Fix and retry
           </button>
         </div>
@@ -240,112 +241,139 @@ const RegisterDatasetPage: React.FC = () => {
       {(step === 'form' || step === 'error') && (
         <form onSubmit={handleSubmit} noValidate>
           {/* Metadata */}
-          <section style={sectionStyle}>
-            <h2 style={h2Style}>Dataset Metadata</h2>
+          <section className="surface-card">
+            <h2>Dataset Metadata</h2>
             <Field label="Title *">
-              <input value={title} onChange={(e) => setTitle(e.target.value)} style={inputStyle} placeholder="e.g. Malaria Incidence Survey, Uganda 2023" />
+              <input value={title} onChange={(e) => setTitle(e.target.value)} className="input" placeholder="e.g. Malaria Incidence Survey, Uganda 2023" />
             </Field>
             <Field label="Description">
-              <textarea value={description} onChange={(e) => setDescription(e.target.value)} style={{ ...inputStyle, height: '80px', resize: 'vertical' }} placeholder="What does this dataset contain?" />
+              <textarea value={description} onChange={(e) => setDescription(e.target.value)} className="textarea" placeholder="What does this dataset contain?" />
             </Field>
-            <Field label="Category">
-              <select value={category} onChange={(e) => setCategory(e.target.value)} style={inputStyle}>
-                <option value="">— select —</option>
-                <option value="health">Health</option>
-                <option value="agri">Agriculture</option>
-                <option value="climate">Climate</option>
-              </select>
-            </Field>
-            <Field label="Metadata / IPFS URI *" hint="URI of the encrypted dataset blob (e.g. ipfs://Qm…)">
-              <input value={metadataUri} onChange={(e) => setMetadataUri(e.target.value)} style={inputStyle} placeholder="ipfs://Qm..." />
-            </Field>
+            <div className="field-grid">
+              <Field label="Category">
+                <select value={category} onChange={(e) => setCategory(e.target.value)} className="select">
+                  <option value="">— select —</option>
+                  <option value="health">Health</option>
+                  <option value="agri">Agriculture</option>
+                  <option value="climate">Climate</option>
+                </select>
+              </Field>
+              <Field label="Metadata / IPFS URI *" hint="URI of the encrypted dataset blob">
+                <input value={metadataUri} onChange={(e) => setMetadataUri(e.target.value)} className="input" placeholder="ipfs://Qm…" />
+              </Field>
+            </div>
           </section>
 
           {/* Pricing & access */}
-          <section style={sectionStyle}>
-            <h2 style={h2Style}>Pricing & Access Terms</h2>
-            <Field label="Price (USDC) *">
-              <input type="number" min="0" step="0.01" value={priceDollars} onChange={(e) => setPriceDollars(e.target.value)} style={{ ...inputStyle, maxWidth: '200px' }} placeholder="e.g. 50.00" />
-            </Field>
-            <p style={{ color: '#64748b', fontSize: '0.85rem', marginBottom: '0.5rem' }}>
-              Set at least one access limit (time-boxed, query-metered, or both):
+          <section className="surface-card">
+            <h2>Pricing &amp; Access Terms</h2>
+            <p className="field-hint" style={{ margin: '0 0 0.85rem' }}>
+              Set a USDC price and at least one access limit (time-boxed, query-metered, or both).
             </p>
-            <div style={{ display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
-              <Field label="Duration (days)" hint="Time-boxed: access valid for N days from purchase">
-                <input type="number" min="1" value={durationDays} onChange={(e) => setDurationDays(e.target.value)} style={{ ...inputStyle, maxWidth: '140px' }} placeholder="e.g. 90" />
+            <div className="field-grid">
+              <Field label="Price (USDC) *">
+                <input type="number" min="0" step="0.01" value={priceDollars} onChange={(e) => setPriceDollars(e.target.value)} className="input" placeholder="e.g. 50.00" />
               </Field>
-              <Field label="Max queries" hint="Query-metered: buyer gets N query credits">
-                <input type="number" min="1" value={maxQueries} onChange={(e) => setMaxQueries(e.target.value)} style={{ ...inputStyle, maxWidth: '140px' }} placeholder="e.g. 100" />
+              <Field label="Duration (days)" hint="Time-boxed access window">
+                <input type="number" min="1" value={durationDays} onChange={(e) => setDurationDays(e.target.value)} className="input" placeholder="e.g. 90" />
+              </Field>
+              <Field label="Max queries" hint="Query-metered API credits">
+                <input type="number" min="1" value={maxQueries} onChange={(e) => setMaxQueries(e.target.value)} className="input" placeholder="e.g. 100" />
               </Field>
             </div>
           </section>
 
           {/* Contributors */}
-          <section style={sectionStyle}>
-            <h2 style={h2Style}>Revenue Split</h2>
-            <p style={{ color: '#64748b', fontSize: '0.85rem', marginBottom: '0.75rem' }}>
-              Define each contributor's address and basis-points share. Splits must sum to exactly 100.00% (10 000 bp).
-              This is set once at registration and is immutable — per the fixed-split model in the protocol design.
+          <section className="surface-card">
+            <h2>Revenue Split</h2>
+            <p className="field-hint" style={{ margin: 0 }}>
+              Fixed basis-points splits executed atomically on-chain at every purchase (must sum to 100.00% / 10,000 bp).
             </p>
+
+            {/* Live visual split bar */}
+            <div className="split-bar" aria-label="Revenue split allocation">
+              {contributors.map((c, i) => {
+                const bp = parseInt(c.basis_points, 10) || 0;
+                const pct = Math.min(100, Math.max(0, bp / 100));
+                const palette = ['#2563eb', '#0ea5e9', '#10b981', '#8b5cf6', '#f59e0b'];
+                return (
+                  <div
+                    key={i}
+                    className="split-bar-seg"
+                    style={{ width: `${pct}%`, background: palette[i % palette.length] }}
+                  />
+                );
+              })}
+            </div>
+
             {contributors.map((c, i) => (
-              <div key={i} style={contribRowStyle}>
-                <Field label={`Contributor ${i + 1} — Address *`} compact>
-                  <input value={c.address} onChange={(e) => updateContributor(i, 'address', e.target.value)} style={{ ...inputStyle, minWidth: '280px' }} placeholder="G..." />
-                </Field>
-                <Field label="Basis points *" hint="100 bp = 1%" compact>
-                  <input type="number" min="1" max="10000" value={c.basis_points} onChange={(e) => updateContributor(i, 'basis_points', e.target.value)} style={{ ...inputStyle, maxWidth: '120px' }} placeholder="e.g. 5000" />
-                </Field>
-                <Field label="Label" compact>
-                  <input value={c.label} onChange={(e) => updateContributor(i, 'label', e.target.value)} style={{ ...inputStyle, maxWidth: '140px' }} placeholder="PI, field team…" />
-                </Field>
+              <div key={i} className="contrib-row" style={{ paddingLeft: 0, paddingRight: 0 }}>
+                <div style={{ flex: 2, minWidth: '220px' }}>
+                  <Field label={`Contributor ${i + 1} — Address *`} compact>
+                    <input value={c.address} onChange={(e) => updateContributor(i, 'address', e.target.value)} className="input" placeholder="G…" />
+                  </Field>
+                </div>
+                <div style={{ flex: 1, minWidth: '110px' }}>
+                  <Field label="Basis points *" hint="100 bp = 1%" compact>
+                    <input type="number" min="1" max="10000" value={c.basis_points} onChange={(e) => updateContributor(i, 'basis_points', e.target.value)} className="input" placeholder="5000" />
+                  </Field>
+                </div>
+                <div style={{ flex: 1, minWidth: '130px' }}>
+                  <Field label="Label" compact>
+                    <input value={c.label} onChange={(e) => updateContributor(i, 'label', e.target.value)} className="input" placeholder="PI, field team…" />
+                  </Field>
+                </div>
                 {contributors.length > 1 && (
-                  <button type="button" onClick={() => removeContributor(i)} style={removeBtnStyle} title="Remove contributor">✕</button>
+                  <button type="button" onClick={() => removeContributor(i)} className="btn btn-danger-soft" title="Remove contributor">✕</button>
                 )}
               </div>
             ))}
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', marginTop: '0.5rem' }}>
-              <button type="button" onClick={addContributor} style={addContribBtnStyle}>+ Add contributor</button>
-              <span style={{ fontSize: '0.85rem', color: bpValid ? '#22c55e' : '#f59e0b', fontWeight: 600 }}>
-                Total: {bpToDisplay(bpSum)}% {bpValid ? '✓' : `(need 100.00%)`}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '0.75rem', marginTop: '0.85rem' }}>
+              <button type="button" onClick={addContributor} className="btn btn-secondary">+ Add contributor</button>
+              <span className={`badge ${bpValid ? 'badge-health' : 'badge-agri'}`}>
+                Total: {bpToDisplay(bpSum)}% {bpValid ? '✓ Ready' : '(need 100.00%)'}
               </span>
             </div>
           </section>
 
           {/* Consent document */}
-          <section style={sectionStyle}>
-            <h2 style={h2Style}>Consent / IRB Document *</h2>
-            <p style={{ color: '#64748b', fontSize: '0.85rem', marginBottom: '0.5rem' }}>
-              Upload your signed consent form or IRB approval. It will be hashed (SHA-256) in your browser —
-              only the hash is sent to the backend and recorded on-chain. The document itself stays with you.
+          <section className="surface-card">
+            <h2>Consent / IRB Document *</h2>
+            <p className="field-hint" style={{ margin: '0 0 0.8rem' }}>
+              Hashed locally in your browser with SHA-256 — only the hash is recorded on-chain. Your signed document never leaves your device.
             </p>
-            <input
-              type="file"
-              ref={fileInputRef}
-              onChange={(e) => setConsentFile(e.target.files?.[0] ?? null)}
-              style={{ fontSize: '0.9rem' }}
-            />
-            {consentFile && (
-              <p style={{ color: '#22c55e', fontSize: '0.85rem', marginTop: '0.25rem' }}>
-                ✓ {consentFile.name} — will be hashed client-side.
-              </p>
-            )}
+            <div className="dropzone" onClick={() => fileInputRef.current?.click()}>
+              <input
+                type="file"
+                ref={fileInputRef}
+                onChange={(e) => setConsentFile(e.target.files?.[0] ?? null)}
+                style={{ fontSize: '0.88rem' }}
+              />
+              {consentFile ? (
+                <span style={{ color: 'var(--success)', fontWeight: 600, fontSize: '0.88rem' }}>
+                  ✓ {consentFile.name} — ready to hash client-side
+                </span>
+              ) : (
+                <span style={{ color: 'var(--text-muted)', fontSize: '0.84rem' }}>
+                  Select a signed consent form or IRB approval PDF
+                </span>
+              )}
+            </div>
           </section>
 
-          {/* Error */}
           {formError && step === 'form' && (
-            <p style={{ color: '#dc2626', fontSize: '0.9rem', marginBottom: '0.75rem' }}>{formError}</p>
+            <div className="alert alert-error">{formError}</div>
           )}
 
-          {/* Submit */}
-          {!address && (
-            <p style={{ color: '#64748b', fontSize: '0.85rem', marginBottom: '0.5rem' }}>
-              Connect your wallet to register.
-            </p>
-          )}
-          <button type="submit" style={submitBtnStyle} disabled={(step as string) === 'signing' || (step as string) === 'confirming'}>
-            {address ? 'Register Dataset' : 'Connect Wallet to Register'}
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
+            <button type="submit" className="btn btn-primary" style={{ padding: '0.75rem 1.7rem', fontSize: '0.98rem' }} disabled={(step as string) === 'signing' || (step as string) === 'confirming'}>
+              {address ? 'Register Dataset' : 'Connect Wallet to Register'}
+            </button>
+            {!address && (
+              <span className="field-hint">You’ll be prompted to connect Freighter, Albedo, or Lobstr.</span>
+            )}
+          </div>
         </form>
       )}
     </div>
@@ -362,47 +390,11 @@ const Field: React.FC<{
   compact?: boolean;
   children: React.ReactNode;
 }> = ({ label, hint, compact, children }) => (
-  <div style={{ marginBottom: compact ? '0' : '0.9rem', display: 'flex', flexDirection: 'column', gap: '0.2rem' }}>
-    <label style={{ fontSize: '0.85rem', color: '#475569', fontWeight: 600 }}>{label}</label>
-    {hint && <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>{hint}</span>}
+  <div className="field" style={{ marginBottom: compact ? 0 : undefined }}>
+    <label className="field-label">{label}</label>
+    {hint && <span className="field-hint">{hint}</span>}
     {children}
   </div>
 );
-
-// Styles
-const h1Style: React.CSSProperties = { fontSize: '1.75rem', fontWeight: 700, color: '#0f172a', marginBottom: '0.5rem' };
-const h2Style: React.CSSProperties = { fontSize: '1.05rem', fontWeight: 600, color: '#1e293b', marginBottom: '0.6rem' };
-const sectionStyle: React.CSSProperties = {
-  border: '1px solid #e2e8f0', borderRadius: '10px', padding: '1rem 1.25rem', marginBottom: '1.25rem', background: '#fff',
-};
-const inputStyle: React.CSSProperties = {
-  padding: '0.45rem 0.65rem', border: '1px solid #cbd5e1', borderRadius: '6px', fontSize: '0.9rem', width: '100%',
-};
-const contribRowStyle: React.CSSProperties = {
-  display: 'flex', gap: '0.75rem', alignItems: 'flex-end', flexWrap: 'wrap',
-  padding: '0.5rem 0', borderBottom: '1px solid #f1f5f9', marginBottom: '0.25rem',
-};
-const removeBtnStyle: React.CSSProperties = {
-  padding: '0.35rem 0.6rem', border: '1px solid #fecaca', background: '#fef2f2',
-  color: '#dc2626', borderRadius: '5px', cursor: 'pointer', alignSelf: 'flex-end',
-};
-const addContribBtnStyle: React.CSSProperties = {
-  padding: '0.35rem 0.75rem', border: '1px solid #cbd5e1', background: '#f8fafc',
-  borderRadius: '6px', cursor: 'pointer', fontSize: '0.9rem',
-};
-const submitBtnStyle: React.CSSProperties = {
-  padding: '0.7rem 1.6rem', background: '#3b82f6', color: '#fff',
-  border: 'none', borderRadius: '8px', cursor: 'pointer', fontWeight: 700, fontSize: '1rem',
-};
-const resetBtnStyle: React.CSSProperties = {
-  marginTop: '0.5rem', padding: '0.35rem 0.75rem', background: '#6b7280',
-  color: '#fff', border: 'none', borderRadius: '6px', cursor: 'pointer',
-};
-const successBoxStyle: React.CSSProperties = {
-  padding: '1rem', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '8px', marginBottom: '1.5rem',
-};
-const errorBoxStyle: React.CSSProperties = {
-  padding: '1rem', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', marginBottom: '1.5rem',
-};
 
 export default RegisterDatasetPage;
