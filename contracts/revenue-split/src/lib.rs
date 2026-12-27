@@ -40,18 +40,28 @@ pub fn compute_splits(payment: i128, basis_points: &[u32]) -> Vec<Payout> {
     let mut distributed: i128 = 0;
 
     for (i, &bp) in basis_points.iter().enumerate() {
-        let amount = (payment * bp as i128) / 10_000;
+        let numerator = payment
+            .checked_mul(bp as i128)
+            .expect("revenue split multiplication overflow");
+        let amount = numerator / 10_000;
         payouts.push(Payout {
             contributor_index: i,
             amount,
         });
-        distributed += amount;
+        distributed = distributed
+            .checked_add(amount)
+            .expect("revenue split sum overflow");
     }
 
     // Remainder to contributor 0 (dataset owner) — deterministic.
-    let remainder = payment - distributed;
+    let remainder = payment
+        .checked_sub(distributed)
+        .expect("revenue split remainder underflow");
     if remainder > 0 {
-        payouts[0].amount += remainder;
+        payouts[0].amount = payouts[0]
+            .amount
+            .checked_add(remainder)
+            .expect("revenue split remainder overflow");
     }
 
     payouts

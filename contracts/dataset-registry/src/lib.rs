@@ -45,6 +45,8 @@ pub struct DatasetInfo {
     /// Price in stablecoin smallest unit (e.g. USDC stroops).
     pub price: i128,
     pub access_terms: AccessTerms,
+    /// Whether the dataset is currently accepting new license purchases.
+    pub active: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -81,6 +83,10 @@ pub enum ContractError {
     InvalidMetadataUri = 6,
     /// dataset id counter overflow
     Overflow = 7,
+    /// caller is not the dataset owner
+    UnauthorizedCaller = 8,
+    /// individual contributor basis_points must be > 0
+    InvalidBasisPoints = 9,
 }
 
 const INSTANCE_LIFETIME_THRESHOLD: u32 = 17_280;
@@ -118,10 +124,15 @@ impl DatasetRegistry {
             env.panic_with_error(ContractError::NoContributors);
         }
 
-        // Validate basis points sum to exactly 10 000 (100.00%).
+        // Validate basis points are strictly positive and sum to exactly 10 000 (100.00%).
         let mut sum: u32 = 0;
         for c in contributors.iter() {
-            sum = sum.saturating_add(c.basis_points);
+            if c.basis_points == 0 {
+                env.panic_with_error(ContractError::InvalidBasisPoints);
+            }
+            sum = sum
+                .checked_add(c.basis_points)
+                .unwrap_or_else(|| env.panic_with_error(ContractError::InvalidSplitSum));
         }
         if sum != 10_000 {
             env.panic_with_error(ContractError::InvalidSplitSum);
@@ -158,6 +169,7 @@ impl DatasetRegistry {
             contributors,
             price,
             access_terms,
+            active: true,
         };
 
         let key = DataKey::Dataset(next_id);
@@ -196,6 +208,80 @@ impl DatasetRegistry {
             PERSISTENT_BUMP_AMOUNT,
         );
         info
+    }
+
+    /// Return the total number of registered datasets.
+    pub fn get_dataset_count(env: Env) -> u64 {
+        env.storage()
+            .instance()
+            .get(&DataKey::Counter)
+            .unwrap_or(0u64)
+    }
+
+    /// Pause or reactivate a dataset for new license purchases.
+    /// Only callable by the dataset owner.
+    pub fn set_dataset_active(env: Env, id: u64, owner: Address, active: bool) {
+        owner.require_auth();
+
+        let key = DataKey::Dataset(id);
+        let mut info: DatasetInfo = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| env.panic_with_error(ContractError::DatasetNotFound));
+
+        if info.owner != owner {
+            env.panic_with_error(ContractError::UnauthorizedCaller);
+        }
+
+        info.active = active;
+        env.storage().persistent().set(&key, &info);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_LIFETIME_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
+
+        #[allow(deprecated)]
+        env.events().publish(
+            (symbol_short!("REGISTRY"), symbol_short!("Status")),
+            (id, active),
+        );
+    }
+
+    /// Update a dataset's off-chain metadata URI (never alters consent hash,
+    /// contributors, or price). Only callable by the dataset owner.
+    pub fn update_metadata(env: Env, id: u64, owner: Address, new_metadata_uri: String) {
+        owner.require_auth();
+
+        if new_metadata_uri.is_empty() {
+            env.panic_with_error(ContractError::InvalidMetadataUri);
+        }
+
+        let key = DataKey::Dataset(id);
+        let mut info: DatasetInfo = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| env.panic_with_error(ContractError::DatasetNotFound));
+
+        if info.owner != owner {
+            env.panic_with_error(ContractError::UnauthorizedCaller);
+        }
+
+        info.metadata_uri = new_metadata_uri.clone();
+        env.storage().persistent().set(&key, &info);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_LIFETIME_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
+
+        #[allow(deprecated)]
+        env.events().publish(
+            (symbol_short!("REGISTRY"), symbol_short!("MetaUpd")),
+            (id, new_metadata_uri),
+        );
     }
 }
 
@@ -477,5 +563,111 @@ mod tests {
             &100i128,
             &access_terms_time(),
         );
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_reject_zero_basis_points_contributor() {
+        let env = make_env();
+        let contract_id = env.register(DatasetRegistry, ());
+        let client = DatasetRegistryClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let owner = Address::generate(&env);
+        let mut contributors = Vec::new(&env);
+        contributors.push_back(Contributor {
+            address: owner.clone(),
+            basis_points: 10_000,
+        });
+        contributors.push_back(Contributor {
+            address: Address::generate(&env),
+            basis_points: 0,
+        });
+
+        client.register_dataset(
+            &owner,
+            &String::from_str(&env, "ipfs://meta"),
+            &consent_hash(&env),
+            &contributors,
+            &100i128,
+            &access_terms_time(),
+        );
+    }
+
+    #[test]
+    fn test_set_dataset_active_and_count() {
+        let env = make_env();
+        let contract_id = env.register(DatasetRegistry, ());
+        let client = DatasetRegistryClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        assert_eq!(client.get_dataset_count(), 0);
+        let owner = Address::generate(&env);
+        let contributors = sample_contributors(&env, &owner);
+
+        let id = client.register_dataset(
+            &owner,
+            &String::from_str(&env, "ipfs://meta"),
+            &consent_hash(&env),
+            &contributors,
+            &100i128,
+            &access_terms_time(),
+        );
+        assert_eq!(client.get_dataset_count(), 1);
+        assert!(client.get_dataset(&id).active);
+
+        client.set_dataset_active(&id, &owner, &false);
+        assert!(!client.get_dataset(&id).active);
+
+        client.set_dataset_active(&id, &owner, &true);
+        assert!(client.get_dataset(&id).active);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_non_owner_cannot_pause_dataset() {
+        let env = make_env();
+        let contract_id = env.register(DatasetRegistry, ());
+        let client = DatasetRegistryClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let owner = Address::generate(&env);
+        let attacker = Address::generate(&env);
+        let contributors = sample_contributors(&env, &owner);
+
+        let id = client.register_dataset(
+            &owner,
+            &String::from_str(&env, "ipfs://meta"),
+            &consent_hash(&env),
+            &contributors,
+            &100i128,
+            &access_terms_time(),
+        );
+        client.set_dataset_active(&id, &attacker, &false);
+    }
+
+    #[test]
+    fn test_update_metadata_preserves_consent_hash() {
+        let env = make_env();
+        let contract_id = env.register(DatasetRegistry, ());
+        let client = DatasetRegistryClient::new(&env, &contract_id);
+        env.mock_all_auths();
+
+        let owner = Address::generate(&env);
+        let contributors = sample_contributors(&env, &owner);
+        let hash = BytesN::from_array(&env, &[7u8; 32]);
+
+        let id = client.register_dataset(
+            &owner,
+            &String::from_str(&env, "ipfs://old"),
+            &hash,
+            &contributors,
+            &100i128,
+            &access_terms_time(),
+        );
+        client.update_metadata(&id, &owner, &String::from_str(&env, "ipfs://new"));
+        let info = client.get_dataset(&id);
+        assert_eq!(info.metadata_uri, String::from_str(&env, "ipfs://new"));
+        assert_eq!(info.consent_hash, hash);
     }
 }

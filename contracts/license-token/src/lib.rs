@@ -43,6 +43,10 @@ pub struct LicenseRecord {
     /// Remaining query count.
     /// None means no query limit (only time-boxed limit applies).
     pub queries_remaining: Option<u32>,
+    /// Stablecoin/SEP-41 contract address used to pay for this license.
+    pub payment_token: Address,
+    /// Amount paid at purchase time (in token smallest units).
+    pub paid_amount: i128,
     pub revoked: bool,
 }
 
@@ -62,6 +66,10 @@ pub enum DataKey {
     BackendAddr,
     /// Admin address allowed to rotate the backend signing key.
     Admin,
+    /// Accepted SEP-41 payment token allowlist.
+    AllowedToken(Address),
+    /// Number of license tokens currently owned by an address.
+    OwnerBalance(Address),
 }
 
 const INSTANCE_LIFETIME_THRESHOLD: u32 = 17_280;
@@ -84,6 +92,12 @@ pub enum ContractError {
     NotInitialized = 5,
     AlreadyInitialized = 6,
     Overflow = 7,
+    /// payment token is not on the admin-approved allowlist
+    UnsupportedPaymentToken = 8,
+    /// dataset has been paused by its owner
+    DatasetPaused = 9,
+    /// license is not active and cannot be transferred
+    LicenseNotTransferable = 10,
 }
 
 // ---------------------------------------------------------------------------
@@ -141,6 +155,94 @@ impl LicenseToken {
             .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
     }
 
+    /// Add a SEP-41 token (e.g. Stellar USDC/EURC) to the accepted payment
+    /// token allowlist. Only callable by the admin.
+    pub fn add_payment_token(env: Env, token: Address) {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| env.panic_with_error(ContractError::NotInitialized));
+        admin.require_auth();
+
+        let key = DataKey::AllowedToken(token.clone());
+        env.storage().persistent().set(&key, &true);
+        env.storage().persistent().extend_ttl(
+            &key,
+            PERSISTENT_LIFETIME_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+
+        #[allow(deprecated)]
+        env.events().publish(
+            (symbol_short!("LICENSE"), symbol_short!("TokAdd")),
+            (token,),
+        );
+    }
+
+    /// Remove a SEP-41 token from the accepted payment token allowlist.
+    /// Only callable by the admin.
+    pub fn remove_payment_token(env: Env, token: Address) {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| env.panic_with_error(ContractError::NotInitialized));
+        admin.require_auth();
+
+        let key = DataKey::AllowedToken(token.clone());
+        env.storage().persistent().remove(&key);
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+
+        #[allow(deprecated)]
+        env.events().publish(
+            (symbol_short!("LICENSE"), symbol_short!("TokRem")),
+            (token,),
+        );
+    }
+
+    /// Check whether a payment token is currently accepted for purchases.
+    pub fn is_payment_token_allowed(env: Env, token: Address) -> bool {
+        env.storage()
+            .persistent()
+            .get(&DataKey::AllowedToken(token))
+            .unwrap_or(false)
+    }
+
+    /// Read-only operational getters.
+    pub fn get_admin(env: Env) -> Address {
+        env.storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .unwrap_or_else(|| env.panic_with_error(ContractError::NotInitialized))
+    }
+
+    pub fn get_backend(env: Env) -> Address {
+        env.storage()
+            .instance()
+            .get(&DataKey::BackendAddr)
+            .unwrap_or_else(|| env.panic_with_error(ContractError::NotInitialized))
+    }
+
+    pub fn get_registry(env: Env) -> Address {
+        env.storage()
+            .instance()
+            .get(&DataKey::RegistryAddr)
+            .unwrap_or_else(|| env.panic_with_error(ContractError::NotInitialized))
+    }
+
+    pub fn get_license_count(env: Env) -> u64 {
+        env.storage()
+            .instance()
+            .get(&DataKey::Counter)
+            .unwrap_or(0u64)
+    }
+
     // -----------------------------------------------------------------------
     // Purchase
     // -----------------------------------------------------------------------
@@ -172,34 +274,44 @@ impl LicenseToken {
         let registry = DatasetRegistryClient::new(&env, &registry_addr);
         let dataset = registry.get_dataset(&dataset_id);
 
+        if !dataset.active {
+            env.panic_with_error(ContractError::DatasetPaused);
+        }
+
+        if !Self::is_payment_token_allowed(env.clone(), payment_token.clone()) {
+            env.panic_with_error(ContractError::UnsupportedPaymentToken);
+        }
+
         let price = dataset.price;
-        let token = TokenClient::new(&env, &payment_token);
+        if price > 0 {
+            let token = TokenClient::new(&env, &payment_token);
 
-        // Transfer full price from buyer to this contract.
-        token.transfer(&buyer, &env.current_contract_address(), &price);
+            // Transfer full price from buyer to this contract.
+            token.transfer(&buyer, &env.current_contract_address(), &price);
 
-        // Compute splits using the RevenueSplit library.
-        // Collect basis_points into a plain Rust slice for the pure library.
-        let bps_vec: alloc::vec::Vec<u32> = dataset
-            .contributors
-            .iter()
-            .map(|c| c.basis_points)
-            .collect();
-        let payouts = compute_splits(price, &bps_vec);
+            // Compute splits using the RevenueSplit library.
+            // Collect basis_points into a plain Rust slice for the pure library.
+            let bps_vec: alloc::vec::Vec<u32> = dataset
+                .contributors
+                .iter()
+                .map(|c| c.basis_points)
+                .collect();
+            let payouts = compute_splits(price, &bps_vec);
 
-        // Transfer each payout from this contract to each contributor.
-        let contributors_vec: alloc::vec::Vec<Contributor> = dataset
-            .contributors
-            .iter()
-            .collect();
-        for payout in &payouts {
-            if payout.amount > 0 {
-                let addr = &contributors_vec[payout.contributor_index].address;
-                token.transfer(
-                    &env.current_contract_address(),
-                    addr,
-                    &payout.amount,
-                );
+            // Transfer each payout from this contract to each contributor.
+            let contributors_vec: alloc::vec::Vec<Contributor> = dataset
+                .contributors
+                .iter()
+                .collect();
+            for payout in &payouts {
+                if payout.amount > 0 {
+                    let addr = &contributors_vec[payout.contributor_index].address;
+                    token.transfer(
+                        &env.current_contract_address(),
+                        addr,
+                        &payout.amount,
+                    );
+                }
             }
         }
 
@@ -226,6 +338,8 @@ impl LicenseToken {
             buyer: buyer.clone(),
             expires_at,
             queries_remaining,
+            payment_token: payment_token.clone(),
+            paid_amount: price,
             revoked: false,
         };
 
@@ -236,6 +350,19 @@ impl LicenseToken {
             PERSISTENT_LIFETIME_THRESHOLD,
             PERSISTENT_BUMP_AMOUNT,
         );
+
+        let bal_key = DataKey::OwnerBalance(buyer.clone());
+        let bal: u64 = env.storage().persistent().get(&bal_key).unwrap_or(0u64);
+        let next_bal = bal
+            .checked_add(1)
+            .unwrap_or_else(|| env.panic_with_error(ContractError::Overflow));
+        env.storage().persistent().set(&bal_key, &next_bal);
+        env.storage().persistent().extend_ttl(
+            &bal_key,
+            PERSISTENT_LIFETIME_THRESHOLD,
+            PERSISTENT_BUMP_AMOUNT,
+        );
+
         env.storage().instance().set(&DataKey::Counter, &license_id);
         env.storage()
             .instance()
@@ -245,7 +372,7 @@ impl LicenseToken {
         #[allow(deprecated)]
         env.events().publish(
             (symbol_short!("LICENSE"), symbol_short!("Purchase")),
-            (license_id, dataset_id, buyer),
+            (license_id, dataset_id, buyer, payment_token, price),
         );
 
         license_id
@@ -255,7 +382,7 @@ impl LicenseToken {
     // Access enforcement
     // -----------------------------------------------------------------------
 
-    /// Read-only getter for full license record.
+        // Read-only getter for full license record.
     pub fn get_license(env: Env, license_id: u64) -> LicenseRecord {
         let key = DataKey::License(license_id);
         let record: LicenseRecord = env
@@ -269,6 +396,78 @@ impl LicenseToken {
             PERSISTENT_BUMP_AMOUNT,
         );
         record
+    }
+
+    /// Return the current owner of a license token (NFT-style getter).
+    pub fn owner_of(env: Env, license_id: u64) -> Address {
+        Self::get_license(env, license_id).buyer
+    }
+
+    /// Return the number of license tokens currently owned by `owner`.
+    pub fn balance_of(env: Env, owner: Address) -> u64 {
+        env.storage()
+            .persistent()
+            .get(&DataKey::OwnerBalance(owner))
+            .unwrap_or(0u64)
+    }
+
+    /// Transfer an active license token from its current owner to `to`.
+    /// Revoked, expired, or query-exhausted licenses cannot be transferred.
+    pub fn transfer_license(env: Env, from: Address, to: Address, license_id: u64) {
+        from.require_auth();
+
+        let key = DataKey::License(license_id);
+        let mut record: LicenseRecord = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .unwrap_or_else(|| env.panic_with_error(ContractError::LicenseNotFound));
+
+        if record.buyer != from {
+            env.panic_with_error(ContractError::UnauthorizedCaller);
+        }
+
+        if Self::check_access(env.clone(), license_id) != AccessStatus::Active {
+            env.panic_with_error(ContractError::LicenseNotTransferable);
+        }
+
+        if from != to {
+            let from_key = DataKey::OwnerBalance(from.clone());
+            let from_bal: u64 = env.storage().persistent().get(&from_key).unwrap_or(1u64);
+            let next_from_bal = from_bal.saturating_sub(1);
+            env.storage().persistent().set(&from_key, &next_from_bal);
+            env.storage().persistent().extend_ttl(
+                &from_key,
+                PERSISTENT_LIFETIME_THRESHOLD,
+                PERSISTENT_BUMP_AMOUNT,
+            );
+
+            let to_key = DataKey::OwnerBalance(to.clone());
+            let to_bal: u64 = env.storage().persistent().get(&to_key).unwrap_or(0u64);
+            let next_to_bal = to_bal
+                .checked_add(1)
+                .unwrap_or_else(|| env.panic_with_error(ContractError::Overflow));
+            env.storage().persistent().set(&to_key, &next_to_bal);
+            env.storage().persistent().extend_ttl(
+                &to_key,
+                PERSISTENT_LIFETIME_THRESHOLD,
+                PERSISTENT_BUMP_AMOUNT,
+            );
+
+            record.buyer = to.clone();
+            env.storage().persistent().set(&key, &record);
+            env.storage().persistent().extend_ttl(
+                &key,
+                PERSISTENT_LIFETIME_THRESHOLD,
+                PERSISTENT_BUMP_AMOUNT,
+            );
+        }
+
+        #[allow(deprecated)]
+        env.events().publish(
+            (symbol_short!("LICENSE"), symbol_short!("Transfer")),
+            (license_id, from, to),
+        );
     }
 
     /// Read-only check: returns the current access status of a license.
@@ -345,7 +544,7 @@ impl LicenseToken {
         #[allow(deprecated)]
         env.events().publish(
             (symbol_short!("LICENSE"), symbol_short!("Query")),
-            (license_id,),
+            (license_id, record.queries_remaining),
         );
     }
 
@@ -418,12 +617,18 @@ mod tests {
         AccessTerms, Contributor, DatasetRegistry, DatasetRegistryClient,
     };
 
-    /// Mint a test stablecoin and fund an address.
+    /// Mint a test stablecoin, fund an address, and optionally allowlist it.
     fn setup_token(env: &Env, funder: &Address, amount: i128) -> Address {
         let token_admin = Address::generate(env);
         let token_addr = env.register_stellar_asset_contract_v2(token_admin.clone()).address();
         let admin_client = StellarAssetClient::new(env, &token_addr);
         admin_client.mint(funder, &amount);
+        token_addr
+    }
+
+    fn setup_allowed_token(env: &Env, client: &LicenseTokenClient, funder: &Address, amount: i128) -> Address {
+        let token_addr = setup_token(env, funder, amount);
+        client.add_payment_token(&token_addr);
         token_addr
     }
 
@@ -481,9 +686,9 @@ mod tests {
             &AccessTerms { duration_secs: Some(86_400), max_queries: None },
         );
 
-        // Fund the buyer.
+        // Fund the buyer with an allowlisted token.
         let buyer = Address::generate(&env);
-        let token_addr = setup_token(&env, &buyer, 1_000_000);
+        let token_addr = setup_allowed_token(&env, &client, &buyer, 1_000_000);
 
         let lic_id = client.purchase(&dataset_id, &buyer, &token_addr);
         assert_eq!(lic_id, 1);
@@ -510,7 +715,7 @@ mod tests {
         let owner = Address::generate(&env);
         let dataset_id = register_dataset(&env, &registry_id, &owner, 100, Some(86_400), None);
         let buyer = Address::generate(&env);
-        let token_addr = setup_token(&env, &buyer, 100);
+        let token_addr = setup_allowed_token(&env, &client, &buyer, 100);
         let lic_id = client.purchase(&dataset_id, &buyer, &token_addr);
 
         assert_eq!(client.check_access(&lic_id), AccessStatus::Active);
@@ -533,7 +738,7 @@ mod tests {
         // 1-second duration
         let dataset_id = register_dataset(&env, &registry_id, &owner, 100, Some(1), None);
         let buyer = Address::generate(&env);
-        let token_addr = setup_token(&env, &buyer, 100);
+        let token_addr = setup_allowed_token(&env, &client, &buyer, 100);
         let lic_id = client.purchase(&dataset_id, &buyer, &token_addr);
 
         // Active immediately after purchase.
@@ -559,7 +764,7 @@ mod tests {
         let owner = Address::generate(&env);
         let dataset_id = register_dataset(&env, &registry_id, &owner, 100, None, Some(2));
         let buyer = Address::generate(&env);
-        let token_addr = setup_token(&env, &buyer, 100);
+        let token_addr = setup_allowed_token(&env, &client, &buyer, 100);
         let lic_id = client.purchase(&dataset_id, &buyer, &token_addr);
 
         assert_eq!(client.check_access(&lic_id), AccessStatus::Active);
@@ -585,7 +790,7 @@ mod tests {
         let owner = Address::generate(&env);
         let dataset_id = register_dataset(&env, &registry_id, &owner, 100, None, Some(1));
         let buyer = Address::generate(&env);
-        let token_addr = setup_token(&env, &buyer, 100);
+        let token_addr = setup_allowed_token(&env, &client, &buyer, 100);
         let lic_id = client.purchase(&dataset_id, &buyer, &token_addr);
 
         client.consume_query(&lic_id); // uses last query
@@ -607,7 +812,7 @@ mod tests {
         let owner = Address::generate(&env);
         let dataset_id = register_dataset(&env, &registry_id, &owner, 100, Some(86_400), None);
         let buyer = Address::generate(&env);
-        let token_addr = setup_token(&env, &buyer, 100);
+        let token_addr = setup_allowed_token(&env, &client, &buyer, 100);
         let lic_id = client.purchase(&dataset_id, &buyer, &token_addr);
 
         assert_eq!(client.check_access(&lic_id), AccessStatus::Active);
@@ -631,7 +836,7 @@ mod tests {
         let owner = Address::generate(&env);
         let dataset_id = register_dataset(&env, &registry_id, &owner, 100, Some(86_400), None);
         let buyer = Address::generate(&env);
-        let token_addr = setup_token(&env, &buyer, 100);
+        let token_addr = setup_allowed_token(&env, &client, &buyer, 100);
         let lic_id = client.purchase(&dataset_id, &buyer, &token_addr);
 
         let attacker = Address::generate(&env);
@@ -656,7 +861,7 @@ mod tests {
         // 2 queries OR 500s, whichever first
         let dataset_id = register_dataset(&env, &registry_id, &owner, 100, Some(500), Some(2));
         let buyer = Address::generate(&env);
-        let token_addr = setup_token(&env, &buyer, 100);
+        let token_addr = setup_allowed_token(&env, &client, &buyer, 100);
         let lic_id = client.purchase(&dataset_id, &buyer, &token_addr);
 
         // Use up queries before expiry
@@ -694,7 +899,7 @@ mod tests {
             &AccessTerms { duration_secs: Some(86_400), max_queries: None },
         );
         let buyer = Address::generate(&env);
-        let token_addr = setup_token(&env, &buyer, 3);
+        let token_addr = setup_allowed_token(&env, &client, &buyer, 3);
 
         client.purchase(&dataset_id, &buyer, &token_addr);
 
@@ -740,7 +945,7 @@ mod tests {
         let owner = Address::generate(&env);
         let dataset_id = register_dataset(&env, &registry_id, &owner, 100, None, Some(3));
         let buyer = Address::generate(&env);
-        let token_addr = setup_token(&env, &buyer, 100);
+        let token_addr = setup_allowed_token(&env, &client, &buyer, 100);
         let lic_id = client.purchase(&dataset_id, &buyer, &token_addr);
 
         let record = client.get_license(&lic_id);
@@ -748,6 +953,136 @@ mod tests {
         assert_eq!(record.dataset_id, dataset_id);
         assert_eq!(record.buyer, buyer);
         assert_eq!(record.queries_remaining, Some(3));
+        assert_eq!(record.payment_token, token_addr);
+        assert_eq!(record.paid_amount, 100);
         assert!(!record.revoked);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_reject_unsupported_payment_token() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let registry_id = env.register(DatasetRegistry, ());
+        let lt_id = env.register(LicenseToken, ());
+        let client = LicenseTokenClient::new(&env, &lt_id);
+        let admin = Address::generate(&env);
+        let backend = Address::generate(&env);
+        client.initialize(&admin, &registry_id, &backend);
+
+        let owner = Address::generate(&env);
+        let dataset_id = register_dataset(&env, &registry_id, &owner, 100, Some(86_400), None);
+        let buyer = Address::generate(&env);
+        // Deliberately NOT allowlisted.
+        let fake_token = setup_token(&env, &buyer, 100);
+        client.purchase(&dataset_id, &buyer, &fake_token);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_removed_payment_token_blocked() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let registry_id = env.register(DatasetRegistry, ());
+        let lt_id = env.register(LicenseToken, ());
+        let client = LicenseTokenClient::new(&env, &lt_id);
+        let admin = Address::generate(&env);
+        let backend = Address::generate(&env);
+        client.initialize(&admin, &registry_id, &backend);
+
+        let owner = Address::generate(&env);
+        let dataset_id = register_dataset(&env, &registry_id, &owner, 100, Some(86_400), None);
+        let buyer = Address::generate(&env);
+        let token_addr = setup_allowed_token(&env, &client, &buyer, 100);
+        assert!(client.is_payment_token_allowed(&token_addr));
+
+        client.remove_payment_token(&token_addr);
+        assert!(!client.is_payment_token_allowed(&token_addr));
+
+        client.purchase(&dataset_id, &buyer, &token_addr);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_cannot_purchase_paused_dataset() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let registry_id = env.register(DatasetRegistry, ());
+        let lt_id = env.register(LicenseToken, ());
+        let client = LicenseTokenClient::new(&env, &lt_id);
+        let admin = Address::generate(&env);
+        let backend = Address::generate(&env);
+        client.initialize(&admin, &registry_id, &backend);
+
+        let owner = Address::generate(&env);
+        let dataset_id = register_dataset(&env, &registry_id, &owner, 100, Some(86_400), None);
+        let registry = DatasetRegistryClient::new(&env, &registry_id);
+        registry.set_dataset_active(&dataset_id, &owner, &false);
+
+        let buyer = Address::generate(&env);
+        let token_addr = setup_allowed_token(&env, &client, &buyer, 100);
+        client.purchase(&dataset_id, &buyer, &token_addr);
+    }
+
+    #[test]
+    fn test_transfer_license_updates_owner_and_balances() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let registry_id = env.register(DatasetRegistry, ());
+        let lt_id = env.register(LicenseToken, ());
+        let client = LicenseTokenClient::new(&env, &lt_id);
+        let admin = Address::generate(&env);
+        let backend = Address::generate(&env);
+        client.initialize(&admin, &registry_id, &backend);
+
+        assert_eq!(client.get_admin(), admin);
+        assert_eq!(client.get_backend(), backend);
+        assert_eq!(client.get_registry(), registry_id);
+        assert_eq!(client.get_license_count(), 0);
+
+        let owner = Address::generate(&env);
+        let dataset_id = register_dataset(&env, &registry_id, &owner, 100, Some(86_400), Some(5));
+        let buyer = Address::generate(&env);
+        let recipient = Address::generate(&env);
+        let token_addr = setup_allowed_token(&env, &client, &buyer, 100);
+        let lic_id = client.purchase(&dataset_id, &buyer, &token_addr);
+
+        assert_eq!(client.get_license_count(), 1);
+        assert_eq!(client.owner_of(&lic_id), buyer);
+        assert_eq!(client.balance_of(&buyer), 1);
+        assert_eq!(client.balance_of(&recipient), 0);
+
+        client.transfer_license(&buyer, &recipient, &lic_id);
+        assert_eq!(client.owner_of(&lic_id), recipient);
+        assert_eq!(client.balance_of(&buyer), 0);
+        assert_eq!(client.balance_of(&recipient), 1);
+    }
+
+    #[test]
+    #[should_panic]
+    fn test_cannot_transfer_revoked_license() {
+        let env = Env::default();
+        env.mock_all_auths();
+
+        let registry_id = env.register(DatasetRegistry, ());
+        let lt_id = env.register(LicenseToken, ());
+        let client = LicenseTokenClient::new(&env, &lt_id);
+        let admin = Address::generate(&env);
+        let backend = Address::generate(&env);
+        client.initialize(&admin, &registry_id, &backend);
+
+        let owner = Address::generate(&env);
+        let dataset_id = register_dataset(&env, &registry_id, &owner, 100, Some(86_400), None);
+        let buyer = Address::generate(&env);
+        let recipient = Address::generate(&env);
+        let token_addr = setup_allowed_token(&env, &client, &buyer, 100);
+        let lic_id = client.purchase(&dataset_id, &buyer, &token_addr);
+
+        client.revoke(&lic_id, &owner);
+        client.transfer_license(&buyer, &recipient, &lic_id);
     }
 }

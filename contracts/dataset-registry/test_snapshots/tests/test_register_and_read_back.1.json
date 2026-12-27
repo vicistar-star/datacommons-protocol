@@ -153,6 +153,14 @@
                   },
                   {
                     "key": {
+                      "symbol": "active"
+                    },
+                    "val": {
+                      "bool": true
+                    }
+                  },
+                  {
+                    "key": {
                       "symbol": "consent_hash"
                     },
                     "val": {
