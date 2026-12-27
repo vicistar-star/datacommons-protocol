@@ -17,12 +17,18 @@ import { MemoryRouter, Routes, Route } from 'react-router-dom';
 vi.mock('../hooks/api', () => ({
   fetchDatasets: vi.fn(),
   fetchDataset: vi.fn(),
+  fetchProvenance: vi.fn(async () => ({ dataset_id: '42', events: [] })),
   fetchMyLicenses: vi.fn(),
   registerDataset: vi.fn(),
   confirmDatasetRegistration: vi.fn(),
   buildPurchaseTx: vi.fn(),
   confirmPurchase: vi.fn(),
   submitQuery: vi.fn(),
+  fetchAnchorInfo: vi.fn(async () => ({ withdraw: { USDC: { enabled: true } } })),
+  fetchSep10Challenge: vi.fn(),
+  exchangeSep10Token: vi.fn(),
+  initiateAnchorWithdraw: vi.fn(),
+  fetchAnchorTransaction: vi.fn(),
 }));
 
 // ---------------------------------------------------------------------------
@@ -43,6 +49,7 @@ const mockRegister = api.registerDataset as ReturnType<typeof vi.fn>;
 const mockBuildPurchase = api.buildPurchaseTx as ReturnType<typeof vi.fn>;
 const mockConfirmPurchase = api.confirmPurchase as ReturnType<typeof vi.fn>;
 const mockSubmitQuery = api.submitQuery as ReturnType<typeof vi.fn>;
+const mockFetchProvenance = api.fetchProvenance as ReturnType<typeof vi.fn>;
 
 function wrap(element: React.ReactNode, initialPath = '/') {
   return (
@@ -192,6 +199,45 @@ describe('DatasetDetailPage', () => {
     );
     await waitFor(() => {
       expect(screen.getByText(/Connect Wallet to Buy/i)).toBeTruthy();
+    });
+  });
+
+  it('renders merged provenance events', async () => {
+    mockFetchProvenance.mockResolvedValueOnce({
+      dataset_id: '42',
+      events: [
+        { topic: 'REGISTRY/Register', data: {}, ledger: 12345, timestamp: 1700000000, source: 'rpc' },
+        { topic: 'LICENSE/Purchase', data: {}, ledger: 0, timestamp: 1700000100, source: 'db' },
+      ],
+    });
+    render(
+      wrap(
+        <Routes>
+          <Route path="/dataset/:id" element={<DatasetDetailPage />} />
+        </Routes>,
+        '/dataset/1',
+      ),
+    );
+    await waitFor(() => {
+      expect(screen.getByText('REGISTRY/Register')).toBeTruthy();
+      expect(screen.getByText('LICENSE/Purchase')).toBeTruthy();
+      expect(screen.getByText(/Ledger 12345/)).toBeTruthy();
+    });
+  });
+
+  it('shows Paused badge and disables purchase when dataset is inactive', async () => {
+    mockFetchOne.mockResolvedValueOnce({ ...dataset, active: false });
+    render(
+      wrap(
+        <Routes>
+          <Route path="/dataset/:id" element={<DatasetDetailPage />} />
+        </Routes>,
+        '/dataset/1',
+      ),
+    );
+    await waitFor(() => {
+      expect(screen.getByText('Paused')).toBeTruthy();
+      expect(screen.getByText(/paused by its owner/i)).toBeTruthy();
     });
   });
 });

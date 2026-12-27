@@ -12,7 +12,14 @@
 
 import React, { useEffect, useState } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { fetchDataset, DatasetDTO, buildPurchaseTx, confirmPurchase } from '../hooks/api';
+import {
+  fetchDataset,
+  fetchProvenance,
+  DatasetDTO,
+  ProvenanceEventDTO,
+  buildPurchaseTx,
+  confirmPurchase,
+} from '../hooks/api';
 import { useWallet } from '../wallet/WalletContext';
 
 function formatPrice(price: string): string {
@@ -41,6 +48,8 @@ const DatasetDetailPage: React.FC = () => {
   const [dataset, setDataset] = useState<DatasetDTO | null>(null);
   const [loading, setLoading] = useState(true);
   const [fetchError, setFetchError] = useState<string | null>(null);
+  const [provenance, setProvenance] = useState<ProvenanceEventDTO[]>([]);
+  const [provenanceLoading, setProvenanceLoading] = useState(false);
 
   const [purchaseState, setPurchaseState] = useState<PurchaseState>('idle');
   const [purchaseError, setPurchaseError] = useState<string | null>(null);
@@ -50,7 +59,16 @@ const DatasetDetailPage: React.FC = () => {
     if (!id) return;
     setLoading(true);
     fetchDataset(id)
-      .then(setDataset)
+      .then((ds) => {
+        setDataset(ds);
+        if (ds.contract_dataset_id) {
+          setProvenanceLoading(true);
+          fetchProvenance(ds.contract_dataset_id)
+            .then((res) => setProvenance(res.events))
+            .catch(() => setProvenance([]))
+            .finally(() => setProvenanceLoading(false));
+        }
+      })
       .catch((e) => setFetchError((e as Error).message))
       .finally(() => setLoading(false));
   }, [id]);
@@ -100,7 +118,12 @@ const DatasetDetailPage: React.FC = () => {
       </div>
 
       <h1 style={h1Style}>{dataset.title}</h1>
-      {dataset.category && <span style={badgeStyle}>{dataset.category}</span>}
+      <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
+        {dataset.category && <span style={badgeStyle}>{dataset.category}</span>}
+        {dataset.active === false && (
+          <span style={{ ...badgeStyle, background: '#fee2e2', color: '#b91c1c' }}>Paused</span>
+        )}
+      </div>
 
       <p style={{ color: '#475569', margin: '0.75rem 0 1.25rem', lineHeight: 1.6 }}>
         {dataset.description || 'No description provided.'}
@@ -151,7 +174,13 @@ const DatasetDetailPage: React.FC = () => {
           </p>
         )}
 
-        {dataset.contract_dataset_id && purchaseState === 'idle' && (
+        {dataset.contract_dataset_id && dataset.active === false && (
+          <p style={{ color: '#b91c1c', fontSize: '0.9rem' }}>
+            ⚠ This dataset has been paused by its owner. New license purchases are disabled.
+          </p>
+        )}
+
+        {dataset.contract_dataset_id && dataset.active !== false && purchaseState === 'idle' && (
           <>
             <p style={{ color: '#475569', fontSize: '0.9rem', marginBottom: '1rem' }}>
               Purchasing grants you {accessDescription(dataset)}.
@@ -202,6 +231,40 @@ const DatasetDetailPage: React.FC = () => {
             <button onClick={() => { setPurchaseState('idle'); setPurchaseError(null); }} style={{ ...buyBtnStyle, marginTop: '0.5rem', background: '#6b7280' }}>
               Try again
             </button>
+          </div>
+        )}
+      </section>
+
+      {/* Provenance & Audit Trail */}
+      <section style={{ marginTop: '2rem' }}>
+        <h2 style={h2Style}>Provenance &amp; Audit Trail</h2>
+        {!dataset.contract_dataset_id && (
+          <p style={{ color: '#64748b', fontSize: '0.85rem' }}>
+            Available once the dataset is confirmed on-chain.
+          </p>
+        )}
+        {dataset.contract_dataset_id && provenanceLoading && (
+          <p style={{ color: '#64748b', fontSize: '0.85rem' }}>Loading provenance events…</p>
+        )}
+        {dataset.contract_dataset_id && !provenanceLoading && provenance.length === 0 && (
+          <p style={{ color: '#64748b', fontSize: '0.85rem' }}>
+            No provenance events recorded yet.
+          </p>
+        )}
+        {provenance.length > 0 && (
+          <div style={contribListStyle}>
+            {provenance.map((ev, idx) => (
+              <div key={`${ev.topic}-${ev.ledger}-${idx}`} style={contribRowStyle}>
+                <span style={{ fontWeight: 600, fontSize: '0.85rem', color: '#0f172a' }}>{ev.topic}</span>
+                <span style={{ fontSize: '0.75rem', padding: '0.1rem 0.4rem', borderRadius: '4px', background: ev.source === 'rpc' ? '#dcfce7' : '#f1f5f9', color: ev.source === 'rpc' ? '#166534' : '#475569' }}>
+                  {ev.source ?? 'chain'}
+                </span>
+                <span style={{ fontSize: '0.8rem', color: '#64748b', marginLeft: 'auto' }}>
+                  {ev.ledger > 0 ? `Ledger ${ev.ledger}` : ''}
+                  {ev.timestamp > 0 ? ` · ${new Date(ev.timestamp * 1000).toLocaleString()}` : ''}
+                </span>
+              </div>
+            ))}
           </div>
         )}
       </section>
