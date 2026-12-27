@@ -58,6 +58,9 @@ jobs:
           node-version: "24"
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: npm ci
+      # Use `npm install` instead of `npm ci` because npm 11+ on Node 24 flags
+      # optional transitive deps (@coinbase/cdp-sdk -> @solana/kit, bufferutil)
+      # from @creit.tech/stellar-wallets-kit as missing from the lockfile.
+      - run: npm install --no-audit --no-fund
       - run: npm run build
       - run: npm test
