@@ -161,11 +161,17 @@ router.post('/', async (req: Request, res: Response) => {
     res.status(400).json({ error: 'price must be a non-negative integer string' });
     return;
   }
+  const seenAddresses = new Set<string>();
   for (const c of contributors) {
-    if (!c.address || !StrKey.isValidEd25519PublicKey(c.address) || !Number.isInteger(c.basis_points) || c.basis_points < 0) {
-      res.status(400).json({ error: 'Each contributor must have a valid Stellar public key and non-negative integer basis_points' });
+    if (!c.address || !StrKey.isValidEd25519PublicKey(c.address) || !Number.isInteger(c.basis_points) || c.basis_points <= 0) {
+      res.status(400).json({ error: 'Each contributor must have a valid Stellar public key and positive integer basis_points' });
       return;
     }
+    if (seenAddresses.has(c.address)) {
+      res.status(400).json({ error: 'Duplicate contributor addresses are not allowed' });
+      return;
+    }
+    seenAddresses.add(c.address);
   }
   const bpSum = contributors.reduce((s, c) => s + c.basis_points, 0);
   if (bpSum !== 10_000) {
@@ -269,6 +275,13 @@ router.patch('/:id/confirm', requireWalletAuth, async (req: AuthenticatedRequest
     [contract_dataset_id, id],
   );
 
+  // Record persistent provenance entry for dataset registration.
+  pool.query(
+    `INSERT INTO provenance_events (dataset_id, topic, actor_address, payload)
+     VALUES ($1, 'REGISTRY/Register', $2, $3)`,
+    [contract_dataset_id, req.walletAddress ?? null, JSON.stringify({ local_dataset_id: Number(id) })],
+  ).catch(() => {});
+
   res.json({ success: true });
 });
 
@@ -284,7 +297,37 @@ provenanceRouter.get('/:datasetId', async (req: Request, res: Response) => {
     return;
   }
 
-  const events = await getProvenanceEvents(BigInt(datasetId));
+  const startLedgerRaw = req.query.startLedger as string | undefined;
+  const startLedger = startLedgerRaw && /^\d+$/.test(startLedgerRaw) ? Number(startLedgerRaw) : undefined;
+
+  const [rpcEvents, dbResult] = await Promise.all([
+    getProvenanceEvents(BigInt(datasetId), startLedger ? { startLedger } : undefined),
+    pool
+      .query(
+        `SELECT topic, payload, ledger, tx_hash, actor_address, license_id, created_at
+         FROM provenance_events
+         WHERE dataset_id = $1
+         ORDER BY created_at DESC
+         LIMIT 200`,
+        [datasetId],
+      )
+      .catch(() => ({ rows: [] as Array<Record<string, unknown>> })),
+  ]);
+
+  const dbEvents = dbResult.rows.map((r) => ({
+    topic: String(r.topic),
+    data: {
+      ...(typeof r.payload === 'object' && r.payload !== null ? r.payload : {}),
+      actor_address: r.actor_address ?? undefined,
+      license_id: r.license_id != null ? String(r.license_id) : undefined,
+    },
+    ledger: r.ledger != null ? Number(r.ledger) : 0,
+    timestamp: r.created_at ? Math.floor(new Date(String(r.created_at)).getTime() / 1000) : 0,
+    txHash: r.tx_hash ? String(r.tx_hash) : undefined,
+    source: 'db' as const,
+  }));
+
+  const events = [...rpcEvents, ...dbEvents];
   // Stringify BigInt values so JSON.stringify doesn't throw.
   const serializable = JSON.parse(
     JSON.stringify(events, (_key, value) =>

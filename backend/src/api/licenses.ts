@@ -7,12 +7,14 @@
  */
 
 import { Router, Request, Response } from 'express';
+import { StrKey } from '@stellar/stellar-sdk';
 import pool from '../db/pool';
 import { LicenseRow } from '../db/models';
 import {
   submitSignedTransaction,
   checkAccess,
   buildPurchaseTx,
+  getLicense,
 } from '../chain/client';
 import { requireWalletAuth, AuthenticatedRequest } from '../middleware/auth';
 import {
@@ -56,6 +58,14 @@ router.post('/build-purchase', async (req: Request, res: Response) => {
   }
   if (!/^\d+$/.test(String(dataset_contract_id))) {
     res.status(400).json({ error: 'dataset_contract_id must be a non-negative integer string' });
+    return;
+  }
+  if (!StrKey.isValidEd25519PublicKey(buyer_address)) {
+    res.status(400).json({ error: 'buyer_address must be a valid Stellar Ed25519 public key' });
+    return;
+  }
+  if (!StrKey.isValidContract(payment_token)) {
+    res.status(400).json({ error: 'payment_token must be a valid Soroban contract address' });
     return;
   }
 
@@ -110,15 +120,56 @@ router.post('/purchase', async (req: Request, res: Response) => {
     }
   }
 
+  let paymentToken: string | null = null;
+  let paidAmount: string | null = null;
+  let resolvedDatasetId: number = dataset_id ?? 0;
+
   if (licenseId !== null) {
+    // Verify the minted license on-chain when available so callers cannot spoof
+    // another buyer's address or mismatched dataset_id in the local cache.
+    let verifiedBuyer = buyer_address;
+    let contractDatasetId = String(dataset_id ?? 0);
+    if (typeof getLicense === 'function') {
+      try {
+        const onChain = await getLicense(licenseId);
+        if (onChain) {
+          if (onChain.buyer && onChain.buyer !== buyer_address) {
+            res.status(403).json({ error: 'Submitted license buyer does not match buyer_address' });
+            return;
+          }
+          verifiedBuyer = onChain.buyer ?? buyer_address;
+          contractDatasetId = onChain.dataset_id?.toString() ?? contractDatasetId;
+          paymentToken = onChain.payment_token ?? null;
+          paidAmount = onChain.paid_amount != null ? onChain.paid_amount.toString() : null;
+        }
+      } catch {
+        // Fallback to caller-supplied values if RPC read fails (e.g. lagged node).
+      }
+    }
+
     await pool.query(
       `INSERT INTO licenses
-         (contract_license_id, dataset_id, buyer_address, last_synced_at)
-       VALUES ($1, $2, $3, NOW())
+         (contract_license_id, dataset_id, buyer_address, payment_token, paid_amount, last_synced_at)
+       VALUES ($1, $2, $3, $4, $5, NOW())
        ON CONFLICT (contract_license_id) DO UPDATE
-         SET last_synced_at = NOW()`,
-      [licenseId.toString(), dataset_id ?? 0, buyer_address],
+         SET payment_token = COALESCE(EXCLUDED.payment_token, licenses.payment_token),
+             paid_amount   = COALESCE(EXCLUDED.paid_amount, licenses.paid_amount),
+             last_synced_at = NOW()`,
+      [licenseId.toString(), resolvedDatasetId, verifiedBuyer, paymentToken, paidAmount],
     );
+
+    // Persist provenance log entry for long-term auditability beyond RPC retention.
+    pool.query(
+      `INSERT INTO provenance_events (dataset_id, license_id, topic, actor_address, tx_hash, payload)
+       VALUES ($1, $2, 'LICENSE/Purchase', $3, $4, $5)`,
+      [
+        contractDatasetId,
+        licenseId.toString(),
+        verifiedBuyer,
+        txHash,
+        JSON.stringify({ payment_token: paymentToken, paid_amount: paidAmount }),
+      ],
+    ).catch(() => {});
   }
 
   res.json({

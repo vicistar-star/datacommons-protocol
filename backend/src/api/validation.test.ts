@@ -109,4 +109,29 @@ describe('Input validation guards', () => {
       .send({ type: 'filter', field: '__proto__', value: 'x' });
     expect(res.status).toBe(400);
   });
+
+  it('rejects duplicate contributor addresses in POST /datasets with 400', async () => {
+    const res = await request(app).post('/datasets').send({
+      owner_address: KEY_A,
+      title: 'Duplicate Split',
+      metadata_uri: 'ipfs://Qm',
+      consent_hash: '00'.repeat(32),
+      price: '100',
+      duration_secs: '3600',
+      contributors: [
+        { address: KEY_A, basis_points: 5000 },
+        { address: KEY_A, basis_points: 5000 },
+      ],
+    });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toMatch(/Duplicate/);
+  });
+
+  it('allows wallet authentication headers in CORS preflight', async () => {
+    const res = await request(app).options('/query/1');
+    expect(res.status).toBe(204);
+    expect(res.headers['access-control-allow-headers']).toContain('X-Stellar-Signature');
+    expect(res.headers['access-control-allow-headers']).toContain('X-Stellar-Address');
+    expect(res.headers['access-control-allow-headers']).toContain('X-Stellar-Timestamp');
+  });
 });
